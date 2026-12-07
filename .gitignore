@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+.venv/
+venv/
+
+# Runtime & user data
+logs/
+cache/
+*.log
+
+# Local reverse-engineering artifacts & plugin dumps
+actk_boundary_map.md
+timemanager_and_boot_map.md
+six_degrees_*.json
+plugin/
+
+# .NET build outputs
+bridge_plugin/bin/
+bridge_plugin/obj/
+
+# Local tooling / worktrees
+.superpowers/
+.worktrees/

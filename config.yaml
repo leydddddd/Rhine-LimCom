@@ -1,0 +1,96 @@
+# LimbudAssist default safe configuration
+# Paid Lunacy/Box refills and Floor-3 exit default to disabled.
+
+bridge:
+  port: 8767
+  execution_mode: direct_bridge
+  time_scale: 2.0
+  dispatch_timeout_sec: 3.0
+  pause_hotkey: F8
+  stop_hotkey: F9
+  game_dir: ""
+
+enkephalin:
+  convert_modules: true
+  reserve_enkephalin: 0
+  max_modules_per_run: 0
+  lunacy_refill_limit: 0
+  allow_enkephalin_box: false
+  box_min_modules: 0
+
+auto_claim:
+  bp_missions: true
+  bp_rewards: true
+  mail: true
+  attendance: true
+  md_achievements: true
+
+daily:
+  run_enkephalin: true
+  run_luxcavation: false
+  run_mirror: true
+  run_auto_claim: true
+
+mirror:
+  difficulty: normal
+  run_count: 1
+  infinite_runs: false
+  weekly_bonus_mode: auto
+  floor_3_exit: false
+  save_without_claiming: false
+  claim_rewards_after_run: true
+  auto_claim_achievements: true
+  combat_auto_mode: win_rate
+  clash_guard: off
+  avoid_white_gossypium: true
+  use_starlight_buffs: true
+  start_buff_priority: []
+  observe_gift_ids: []
+  theme_preferred_threshold: 0.0
+  floor5_event_pack_mode: neutral
+  encounter_weights:
+    EVENT: 100.0
+    MIRROR_SELECT_EVENT: 100.0
+    MIRROR_SHOP: 75.0
+    SAVE: 65.0
+    BATTLE: 40.0
+    EVENT_BATTLE: 35.0
+    HARD_BATTLE: 20.0
+    EVENT_HARD_BATTLE: 15.0
+    AB_BATTLE: 10.0
+    EVENT_AB_BATTLE: 5.0
+    HARD_AB_BATTLE: -10.0
+    HIDDEN_BATTLE: -50.0
+    BOSS: 100.0
+    START: 0.0
+    NONE: 0.0
+  reward_card_priority:
+    - EGO_GIFT
+    - COST_EGOGIFT
+    - COST
+    - STARLIGHT
+    - EGO_STOCK
+  teams:
+    - formation_id: 1
+      name: "Team #1"
+      enabled: true
+      primary_archetype: Burn
+      secondary_archetype: ""
+      deploy_count: 6
+      sinner_order: []
+      combat_auto_mode: win_rate
+      round1_defense_for_solo: false
+      re_formation_each_floor: false
+  shop:
+    do_not_heal: false
+    heal_hp_threshold: 0.55
+    do_not_buy: false
+    cost_reserve: 100
+    max_normal_refresh: 1
+    max_keyword_refresh: 1
+    do_not_enhance: false
+    do_not_fuse: false
+    fuse_mode: system_only
+    enable_fixed_recipes: true
+    skill_replacement: true
+    do_not_sell: true
