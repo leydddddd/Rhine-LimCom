@@ -1,0 +1,322 @@
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import socket
+import threading
+from typing import Any
+
+import pytest
+
+from limbud_assist.bridge import (
+    BridgeError,
+    DirectBridgeClient,
+    DryRunBridgeClient,
+    SpeedHackTrippedError,
+)
+from limbud_assist.logging_setup import AssistLogger
+
+
+class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def _start_mock_bridge(
+    routes: dict[tuple[str, str], tuple[int, Any]],
+) -> tuple[_ReusableThreadingHTTPServer, str, list[tuple[str, str, Any]]]:
+    recorded: list[tuple[str, str, Any]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def _handle(self, method: str) -> None:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            raw_body = self.rfile.read(length) if length > 0 else b""
+            parsed_body: Any = None
+            if raw_body:
+                parsed_body = json.loads(raw_body.decode("utf-8"))
+            recorded.append((method, self.path, parsed_body))
+
+            entry = routes.get((method, self.path))
+            if entry is None:
+                status = 404
+                payload: Any = {"status": "not_found", "path": self.path}
+            else:
+                status, payload = entry
+
+            if isinstance(payload, (dict, list)):
+                encoded = json.dumps(payload).encode("utf-8")
+                content_type = "application/json; charset=utf-8"
+            else:
+                encoded = str(payload).encode("utf-8")
+                content_type = "text/plain; charset=utf-8"
+
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(encoded)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def do_GET(self) -> None:  # noqa: N802
+            self._handle("GET")
+
+        def do_POST(self) -> None:  # noqa: N802
+            self._handle("POST")
+
+    server = _ReusableThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    return server, f"http://{host}:{port}", recorded
+
+
+def _free_closed_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def test_direct_bridge_read_endpoints() -> None:
+    routes = {
+        ("GET", "/health"): (
+            200,
+            {
+                "status": "ok",
+                "components": {"speedHackDetector": {"isCheatDetected": False}},
+            },
+        ),
+        ("GET", "/account"): (200, {"stamina": 120, "modules": 15}),
+        ("GET", "/roster"): (200, {"personalities": [{"id": 10101}], "formations": []}),
+        ("GET", "/ui"): (200, {"activePanels": ["MainUIScene"], "buttons": []}),
+        ("GET", "/mirror/state"): (200, {"floor": 1, "cost": 250}),
+        ("GET", "/battle/state"): (200, {"phase": "WAIT_COMMAND", "round": 1}),
+        ("GET", "/static/mirror"): (200, {"egoGifts": [], "themePacks": []}),
+    }
+    server, base_url, recorded = _start_mock_bridge(routes)
+    client = DirectBridgeClient(base_url=base_url, timeout=2.0)
+    try:
+        assert client.get_health()["status"] == "ok"
+        assert client.get_account()["stamina"] == 120
+        assert client.get_roster()["personalities"][0]["id"] == 10101
+        assert client.get_ui()["activePanels"] == ["MainUIScene"]
+        assert client.get_mirror_state()["floor"] == 1
+        assert client.get_battle_state()["phase"] == "WAIT_COMMAND"
+        assert client.get_static_mirror()["egoGifts"] == []
+
+        assert [(m, p) for m, p, _ in recorded] == [
+            ("GET", "/health"),
+            ("GET", "/account"),
+            ("GET", "/roster"),
+            ("GET", "/ui"),
+            ("GET", "/mirror/state"),
+            ("GET", "/battle/state"),
+            ("GET", "/static/mirror"),
+        ]
+    finally:
+        client.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_direct_bridge_write_endpoints_and_payloads() -> None:
+    routes = {
+        ("POST", "/time/scale"): (200, {"status": "ok", "targetCoefficient": 2.5}),
+        ("POST", "/time/reset"): (200, {"status": "ok", "targetCoefficient": 1.0}),
+        ("POST", "/ui/click"): (200, {"ok": True, "clicked": True}),
+        ("POST", "/ui/click_button"): (200, {"ok": True, "clicked": True}),
+        ("POST", "/battle/auto"): (200, {"ok": True, "mode": "win_rate"}),
+        ("POST", "/battle/action"): (200, {"ok": True, "action": "defend"}),
+    }
+    server, base_url, recorded = _start_mock_bridge(routes)
+    client = DirectBridgeClient(base_url=base_url, timeout=2.0)
+    try:
+        assert client.set_speed(2.5)["targetCoefficient"] == 2.5
+        assert client.reset_speed()["targetCoefficient"] == 1.0
+        assert client.click(120, 340)["clicked"] is True
+        assert client.click_button(path="Canvas/Btn", text="Enter", fallback_x=10, fallback_y=20)["clicked"] is True
+        assert client.battle_auto("win_rate", start_battle=True)["mode"] == "win_rate"
+        assert (
+            client.battle_action(
+                "defend",
+                sinner_id=3,
+                slot_index=1,
+                target_unit_id=10,
+                target_part_id=2,
+                ego_id=20301,
+            )["action"]
+            == "defend"
+        )
+
+        assert recorded == [
+            ("POST", "/time/scale", {"scale": 2.5}),
+            ("POST", "/time/reset", {}),
+            ("POST", "/ui/click", {"x": 120, "y": 340}),
+            ("POST", "/ui/click_button", {"path": "Canvas/Btn", "text": "Enter", "fallbackX": 10, "fallbackY": 20}),
+            ("POST", "/battle/auto", {"mode": "win_rate", "startBattle": True}),
+            (
+                "POST",
+                "/battle/action",
+                {
+                    "action": "defend",
+                    "sinnerId": 3,
+                    "slotIndex": 1,
+                    "targetUnitId": 10,
+                    "targetPartId": 2,
+                    "egoId": 20301,
+                },
+            ),
+        ]
+    finally:
+        client.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_assert_actk_safe_trips_and_resets_speed() -> None:
+    routes = {
+        ("GET", "/health"): (
+            200,
+            {
+                "status": "ok",
+                "components": {"speedHackDetector": {"isCheatDetected": True}},
+            },
+        ),
+        ("POST", "/time/reset"): (200, {"status": "ok", "targetCoefficient": 1.0}),
+    }
+    logs: list[str] = []
+    logger = AssistLogger(on_line=logs.append)
+    server, base_url, recorded = _start_mock_bridge(routes)
+    client = DirectBridgeClient(base_url=base_url, timeout=2.0, logger=logger)
+    try:
+        clean = {"components": {"speedHackDetector": {"isCheatDetected": False}}}
+        assert client.assert_actk_safe(clean) == clean
+        assert recorded == []
+
+        with pytest.raises(SpeedHackTrippedError):
+            client.assert_actk_safe()
+
+        assert recorded == [
+            ("GET", "/health", None),
+            ("POST", "/time/reset", {}),
+        ]
+        assert any("[Bridge]" in line and "[ERROR]" in line for line in logs)
+    finally:
+        client.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_bridge_error_on_unreachable_and_http_failure() -> None:
+    logs: list[str] = []
+    logger = AssistLogger(on_line=logs.append)
+    dead_port = _free_closed_port()
+    dead_client = DirectBridgeClient(base_url=f"http://127.0.0.1:{dead_port}", timeout=0.5, logger=logger)
+    try:
+        with pytest.raises(BridgeError):
+            dead_client.get_health()
+        assert any("[Bridge]" in line and "[ERROR]" in line for line in logs)
+    finally:
+        dead_client.close()
+
+    server, base_url, _ = _start_mock_bridge({("GET", "/health"): (500, {"status": "error", "detail": "boom"})})
+    client = DirectBridgeClient(base_url=base_url, timeout=2.0)
+    try:
+        with pytest.raises(BridgeError):
+            client.get_health()
+    finally:
+        client.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_bridge_error_on_timeout_and_invalid_json() -> None:
+    gate = threading.Event()
+
+    class SlowOrBadHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/slow":
+                gate.wait(timeout=2.0)
+                body = b"{}"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except OSError:
+                    pass
+                return
+            body = b"not-json"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = _ReusableThreadingHTTPServer(("127.0.0.1", 0), SlowOrBadHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    client = DirectBridgeClient(base_url=f"http://{host}:{port}", timeout=0.1)
+    try:
+        with pytest.raises(BridgeError):
+            client._request("GET", "/slow")
+        with pytest.raises(BridgeError):
+            client.get_health()
+    finally:
+        gate.set()
+        client.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_dry_run_client_forwards_reads_and_blocks_all_posts() -> None:
+    routes = {
+        ("GET", "/health"): (
+            200,
+            {
+                "status": "ok",
+                "components": {"speedHackDetector": {"isCheatDetected": False}},
+            },
+        ),
+        ("GET", "/mirror/state"): (200, {"floor": 2, "nodes": []}),
+    }
+    logs: list[str] = []
+    logger = AssistLogger(on_line=logs.append)
+    server, base_url, recorded = _start_mock_bridge(routes)
+    inner = DirectBridgeClient(base_url=base_url, timeout=2.0, logger=logger)
+    dry = DryRunBridgeClient(inner=inner, logger=logger)
+    try:
+        assert dry.get_health()["status"] == "ok"
+        assert dry.get_mirror_state()["floor"] == 2
+        assert dry.assert_actk_safe()["status"] == "ok"
+
+        res_speed = dry.set_speed(4.0)
+        res_reset = dry.reset_speed()
+        res_click = dry.click(100, 200)
+        res_btn = dry.click_button(path="Canvas/Play", text="Play")
+        res_auto = dry.battle_auto("damage", start_battle=True)
+        res_action = dry.battle_action("defend", sinner_id=2, slot_index=0)
+
+        for res in (res_speed, res_reset, res_click, res_btn, res_auto, res_action):
+            assert res["ok"] is True
+            assert res["dry_run"] is True
+
+        assert all(method == "GET" for method, _, _ in recorded)
+        assert len([line for line in logs if "[DryRun]" in line]) == 6
+
+        tripped_health = {"components": {"speedHackDetector": {"isCheatDetected": True}}}
+        with pytest.raises(SpeedHackTrippedError):
+            dry.assert_actk_safe(tripped_health)
+        assert all(method == "GET" for method, _, _ in recorded)
+    finally:
+        dry.close()
+        server.shutdown()
+        server.server_close()
