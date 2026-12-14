@@ -1,0 +1,35 @@
+# Mirror Dungeon Theme Pack preference weights.
+# Unlisted theme IDs default cleanly to 0.0 (neutral).
+preferred_threshold: 0
+
+normal:
+  1101: 2.0    # Hell's Chicken (fast clear)
+  1004: -2.0   # Automated Factory (slower multi-wave fights)
+  1005: -5.0   # The Unloving (Baba Yaga - slow)
+  1010: -5.0   # Falling Flowers (Dongbaek - slow)
+  1014: -5.0   # Crawling Abyss (Skin Prophet - slow)
+  1104: -5.0   # Yield My Flesh to Claim Their Bones (slow)
+  1105: -5.0   # Timekilling Time (slow)
+  1106: -5.0   # Murder on the WARP Express (slow)
+  1203: -5.0   # Piercers & Penetrators (White Gossypium risk)
+  1301: -5.0   # Repressed Wrath (slow)
+  1307: -5.0   # Treadwheel Sloth (slow)
+  1315: -5.0   # Emotional Flood (slow)
+  1316: -5.0   # Vain Pride (slow)
+  1318: -5.0   # Emotional Subservience (White Gossypium risk)
+
+hard:
+  1101: 2.0    # Hell's Chicken
+  1004: -2.0   # Automated Factory
+  1005: -5.0   # The Unloving
+  1010: -5.0   # Falling Flowers
+  1014: -5.0   # Crawling Abyss
+  1104: -5.0   # Yield My Flesh to Claim Their Bones
+  1105: -5.0   # Timekilling Time
+  1106: -5.0   # Murder on the WARP Express
+  1203: -5.0   # Piercers & Penetrators
+  1301: -5.0   # Repressed Wrath
+  1307: -5.0   # Treadwheel Sloth
+  1315: -5.0   # Emotional Flood
+  1316: -5.0   # Vain Pride
+  1318: -5.0   # Emotional Subservience

@@ -1,0 +1,21 @@
+# Mirror Dungeon Choice Event overrides and blacklisted EGO Gifts.
+# White Gossypium un-staggers enemies at Turn Start and slows runs down.
+blacklist_gift_ids:
+  - 9020    # White Gossypium
+  - 19020   # White Gossypium+
+  - 29020   # White Gossypium++
+
+# Event rules keyed by Mirror Dungeon choice event ID.
+events:
+  90100201:
+    preferred_choice_index: 0
+    avoid_gift_ids: []
+    prefer_sin_check: true
+  90100301:
+    preferred_choice_index: 0
+    avoid_gift_ids: []
+    prefer_sin_check: true
+  90200301:
+    preferred_choice_index: 1
+    avoid_gift_ids: [9020, 19020, 29020]
+    prefer_sin_check: true
