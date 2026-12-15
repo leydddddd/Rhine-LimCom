@@ -34,7 +34,13 @@ from limbud_assist.config import (
 )
 from limbud_assist.masterdb.loader import MasterDB
 from limbud_assist.ui.theme import apply_no_focus, make_section_card
-from limbud_assist.ui.widgets import NoWheelComboBox, PriorityListEditor, SubTabBar
+from limbud_assist.ui.widgets import (
+    CollapsibleSection,
+    NoWheelComboBox,
+    PriorityListEditor,
+    SubTabBar,
+    wrap_with_help,
+)
 
 DAG_ENCOUNTER_KEYS: tuple[str, ...] = (
     "EVENT",
@@ -47,6 +53,110 @@ DAG_ENCOUNTER_KEYS: tuple[str, ...] = (
     "HARD_AB_BATTLE",
     "HIDDEN_BATTLE",
 )
+
+PATH_PRESETS: dict[str, tuple[str, dict[str, float]]] = {
+    "events_shops": (
+        "Events & Shops (Fast)",
+        {
+            "EVENT": 100.0,
+            "MIRROR_SELECT_EVENT": 100.0,
+            "MIRROR_SHOP": 85.0,
+            "SAVE": 70.0,
+            "BATTLE": 30.0,
+            "EVENT_BATTLE": 25.0,
+            "HARD_BATTLE": -10.0,
+            "EVENT_HARD_BATTLE": -15.0,
+            "AB_BATTLE": -5.0,
+            "EVENT_AB_BATTLE": -10.0,
+            "HARD_AB_BATTLE": -30.0,
+            "HIDDEN_BATTLE": -60.0,
+            "BOSS": 100.0,
+            "START": 0.0,
+            "NONE": 0.0,
+        },
+    ),
+    "balanced": (
+        "Balanced",
+        {
+            "EVENT": 90.0,
+            "MIRROR_SELECT_EVENT": 90.0,
+            "MIRROR_SHOP": 75.0,
+            "SAVE": 65.0,
+            "BATTLE": 60.0,
+            "EVENT_BATTLE": 55.0,
+            "HARD_BATTLE": 40.0,
+            "EVENT_HARD_BATTLE": 35.0,
+            "AB_BATTLE": 30.0,
+            "EVENT_AB_BATTLE": 25.0,
+            "HARD_AB_BATTLE": 10.0,
+            "HIDDEN_BATTLE": -20.0,
+            "BOSS": 100.0,
+            "START": 0.0,
+            "NONE": 0.0,
+        },
+    ),
+    "combat_heavy": (
+        "Combat Heavy",
+        {
+            "HARD_BATTLE": 100.0,
+            "HARD_AB_BATTLE": 95.0,
+            "AB_BATTLE": 90.0,
+            "BATTLE": 85.0,
+            "HIDDEN_BATTLE": 80.0,
+            "EVENT_HARD_BATTLE": 75.0,
+            "EVENT_AB_BATTLE": 70.0,
+            "EVENT_BATTLE": 65.0,
+            "MIRROR_SHOP": 60.0,
+            "MIRROR_SELECT_EVENT": 45.0,
+            "EVENT": 40.0,
+            "SAVE": 30.0,
+            "BOSS": 100.0,
+            "START": 0.0,
+            "NONE": 0.0,
+        },
+    ),
+}
+
+MD_HELP_TEXTS: dict[str, str] = {
+    "difficulty": "Choose Normal for quick clears or Hard for tougher enemies and higher weekly bonus rewards.",
+    "run_count": "Number of Mirror Dungeon runs to complete before the runner stops automatically.",
+    "infinite_runs": "Keep starting consecutive Mirror Dungeon runs indefinitely until manually stopped.",
+    "weekly_bonus_mode": "Controls how weekly Mirror Dungeon bonus claims are spent when clearing a run.",
+    "floor_3_exit": "Exit after clearing Floor 3 for faster Battle Pass and Starlight farming.",
+    "claim_after_run": "Automatically spend modules and claim clear rewards at the end of each run.",
+    "combat_auto_mode": "Default auto-combat skill selection mode when a team profile does not override it.",
+    "path_preset": "Quickly apply a preset DAG node priority profile for fast events, balanced runs, or heavy combat.",
+    "save_without_claiming": "Save and exit the dungeon without spending modules or claiming final rewards.",
+    "clash_guard": "Safety policy triggered when a Sinner faces a hopeless or fatal clash during combat.",
+    "encounter_weights": "Order preferred encounter node types from top to bottom and uncheck any to deprioritize.",
+    "sync_formations": "Fetch your saved team formations directly from the running Limbus Company client.",
+    "team_queue": "Ordered list of enabled formations that rotate across consecutive Mirror Dungeon runs.",
+    "team_primary": "Main status or damage keyword used to score EGO Gifts and theme packs for this team.",
+    "team_deploy": "Maximum number of Sinners deployed into battle when using this team formation.",
+    "team_combat_auto": "Preferred auto-combat mode (Win Rate or Damage) for this specific team.",
+    "team_secondary": "Optional backup keyword for hybrid teams when primary archetype gifts are scarce.",
+    "team_round1_def": "Use defensive skills on Turn 1 when running a solo Sinner formation.",
+    "team_reform_floor": "Re-open formation adjustment at the start of every floor to tweak Sinners or order.",
+    "use_starlight_buffs": "Automatically activate selected Starlight starting buffs before entering Floor 1.",
+    "start_buff_priority": "Priority order of Starlight starting buffs to pick when Starlight budget allows.",
+    "avoid_white_gossypium": "Never pick or buy White Gossypium so enemy stagger thresholds remain intact.",
+    "theme_search": "Filter loaded MasterDB floor theme packs by name or numeric theme ID.",
+    "theme_threshold": "Minimum pack score needed to accept a floor theme before spending a free refresh.",
+    "floor5_event_mode": "Controls whether Floor 5 prefers, ignores, or avoids event-tagged theme packs.",
+    "do_not_heal": "Skip all HP healing and Sinner revival purchases inside Rest Shops.",
+    "do_not_buy": "Skip purchasing new EGO Gifts from the Rest Shop inventory.",
+    "do_not_enhance": "Skip upgrading owned EGO Gifts at the Rest Shop enhancement station.",
+    "do_not_fuse": "Skip fusing EGO Gifts together at the Rest Shop fusion station.",
+    "heal_hp_threshold": "Average party HP ratio below which the runner heals or revives Sinners at a shop.",
+    "cost_reserve": "Minimum Cost currency to keep unspent during shop purchases and refreshes.",
+    "max_normal_refresh": "Maximum number of standard Cost shop refreshes allowed per shop visit.",
+    "max_keyword_refresh": "Maximum number of keyword-targeted shop refreshes allowed per shop visit.",
+    "fuse_mode": "Sets whether EGO Gift fusion uses fixed recipes only or fuses aggressively.",
+    "enable_fixed_recipes": "Prioritize crafting fixed combination EGO Gifts when required ingredients are owned.",
+    "skill_replacement": "Allow replacing a Sinner's Skill 1 with Skill 3 when offered at a Rest Shop.",
+    "do_not_sell": "Prevent selling owned EGO Gifts for extra Cost at Rest Shops.",
+    "auto_claim_achievements": "Automatically check and claim completed Mirror Dungeon achievements after each run.",
+}
 
 _ENCOUNTER_LABELS: dict[str, str] = {
     "EVENT": "EVENT (Choice Event)",
@@ -92,6 +202,7 @@ class MirrorTabPage(QWidget):
         self._db: MasterDB | None = db
         self._base_encounter_weights: dict[str, float] = {}
         self._encounter_weights_dirty = False
+        self._updating_path_preset = False
         self._team_by_key: dict[str, TeamProfile] = {}
         self._next_team_key = 0
         self._updating_team_ui = False
@@ -121,6 +232,9 @@ class MirrorTabPage(QWidget):
         self.sub_tab_bar.tab_changed.connect(self.set_sub_tab)
         self.refresh_theme_packs()
 
+    def _help(self, key: str) -> str:
+        return MD_HELP_TEXTS.get(key, "")
+
     def _build_run_path_page(self) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -148,40 +262,67 @@ class MirrorTabPage(QWidget):
         self.combo_weekly_bonus.addItem("None", "none")
 
         self.chk_floor_3_exit = QCheckBox("Floor-3 Early Exit (speed farm)", run_card)
-        self.chk_save_without_claiming = QCheckBox("Save Without Claiming", run_card)
         self.chk_claim_after_run = QCheckBox("Claim Rewards After Run", run_card)
-        for chk in (self.chk_floor_3_exit, self.chk_save_without_claiming, self.chk_claim_after_run):
+        for chk in (self.chk_floor_3_exit, self.chk_claim_after_run):
             apply_no_focus(chk)
 
         self.combo_combat_auto = NoWheelComboBox(run_card)
         self.combo_combat_auto.addItem("Win Rate", "win_rate")
         self.combo_combat_auto.addItem("Damage", "damage")
 
-        self.combo_clash_guard = NoWheelComboBox(run_card)
+        self.combo_path_preset = NoWheelComboBox(run_card)
+        for preset_key, (preset_label, _weights) in PATH_PRESETS.items():
+            self.combo_path_preset.addItem(preset_label, preset_key)
+        self.combo_path_preset.addItem("Custom", "custom")
+        _set_combo_by_data(self.combo_path_preset, "custom")
+        self.combo_path_preset.currentIndexChanged.connect(self._on_path_preset_changed)
+
+        form.addRow("Difficulty:", wrap_with_help(self.combo_difficulty, self._help("difficulty"), run_card))
+        form.addRow("Run Count (1..99):", wrap_with_help(self.spin_run_count, self._help("run_count"), run_card))
+        form.addRow("", wrap_with_help(self.chk_infinite_runs, self._help("infinite_runs"), run_card))
+        form.addRow("Weekly Bonus Mode:", wrap_with_help(self.combo_weekly_bonus, self._help("weekly_bonus_mode"), run_card))
+        form.addRow("", wrap_with_help(self.chk_floor_3_exit, self._help("floor_3_exit"), run_card))
+        form.addRow("", wrap_with_help(self.chk_claim_after_run, self._help("claim_after_run"), run_card))
+        form.addRow("Combat Auto Mode:", wrap_with_help(self.combo_combat_auto, self._help("combat_auto_mode"), run_card))
+        form.addRow("Path Preset:", wrap_with_help(self.combo_path_preset, self._help("path_preset"), run_card))
+        run_body.addLayout(form)
+        layout.addWidget(run_card)
+
+        self.advanced_run_section = CollapsibleSection("Advanced Run & Path Tuning", page, expanded=False)
+        adv_parent = self.advanced_run_section.content_widget
+
+        adv_card, adv_body = make_section_card("Safety & Pathing Overrides", adv_parent)
+        adv_form = QFormLayout()
+        adv_form.setContentsMargins(0, 2, 0, 2)
+        adv_form.setSpacing(6)
+
+        self.chk_save_without_claiming = QCheckBox("Save Without Claiming", adv_card)
+        apply_no_focus(self.chk_save_without_claiming)
+
+        self.combo_clash_guard = NoWheelComboBox(adv_card)
         self.combo_clash_guard.addItem("Off", "off")
         self.combo_clash_guard.addItem("Pause on Fatal", "pause_on_fatal")
         self.combo_clash_guard.addItem("Defend Hopeless", "defend_hopeless")
 
-        form.addRow("Difficulty:", self.combo_difficulty)
-        form.addRow("Run Count (1..99):", self.spin_run_count)
-        form.addRow("", self.chk_infinite_runs)
-        form.addRow("Weekly Bonus Mode:", self.combo_weekly_bonus)
-        form.addRow("", self.chk_floor_3_exit)
-        form.addRow("", self.chk_save_without_claiming)
-        form.addRow("", self.chk_claim_after_run)
-        form.addRow("Combat Auto Mode:", self.combo_combat_auto)
-        form.addRow("Clash Safety Guard:", self.combo_clash_guard)
-        run_body.addLayout(form)
-        layout.addWidget(run_card)
+        adv_form.addRow(
+            "",
+            wrap_with_help(self.chk_save_without_claiming, self._help("save_without_claiming"), adv_card),
+        )
+        adv_form.addRow(
+            "Clash Safety Guard:",
+            wrap_with_help(self.combo_clash_guard, self._help("clash_guard"), adv_card),
+        )
+        adv_body.addLayout(adv_form)
+        self.advanced_run_section.content_layout.addWidget(adv_card)
 
-        dag_card, dag_body = make_section_card("DAG Encounter Weights", page)
+        dag_card, dag_body = make_section_card("DAG Encounter Weights", adv_parent)
         dag_hint = QLabel(
             "Order preferred node types from top (highest priority) to bottom; uncheck to deprioritize.",
             dag_card,
         )
         dag_hint.setObjectName("MutedHint")
         dag_hint.setWordWrap(True)
-        dag_body.addWidget(dag_hint)
+        dag_body.addWidget(wrap_with_help(dag_hint, self._help("encounter_weights"), dag_card))
 
         self.encounter_weights_editor = PriorityListEditor(
             [(k, _ENCOUNTER_LABELS.get(k, k), True) for k in DAG_ENCOUNTER_KEYS],
@@ -190,8 +331,9 @@ class MirrorTabPage(QWidget):
         self.encounter_weights_editor.list_widget.setMinimumHeight(148)
         self.encounter_weights_editor.changed.connect(self._on_encounter_weights_changed)
         dag_body.addWidget(self.encounter_weights_editor)
+        self.advanced_run_section.content_layout.addWidget(dag_card)
 
-        layout.addWidget(dag_card)
+        layout.addWidget(self.advanced_run_section)
         layout.addStretch(1)
         return page
 
@@ -208,7 +350,7 @@ class MirrorTabPage(QWidget):
         self.sync_formations_btn.setObjectName("ActionSecondary")
         apply_no_focus(self.sync_formations_btn)
         self.sync_formations_btn.clicked.connect(self.sync_formations_requested.emit)
-        top_row.addWidget(self.sync_formations_btn)
+        top_row.addWidget(wrap_with_help(self.sync_formations_btn, self._help("sync_formations"), queue_card))
         top_row.addStretch(1)
         queue_body.addLayout(top_row)
 
@@ -216,7 +358,7 @@ class MirrorTabPage(QWidget):
         self.team_list_editor.list_widget.setMinimumHeight(110)
         self.team_list_editor.list_widget.currentRowChanged.connect(self._on_team_row_selected)
         self.team_list_editor.changed.connect(self._on_team_list_changed)
-        queue_body.addWidget(self.team_list_editor)
+        queue_body.addWidget(wrap_with_help(self.team_list_editor, self._help("team_queue"), queue_card))
         layout.addWidget(queue_card)
 
         detail_card, detail_body = make_section_card("Selected Team Profile", page)
@@ -232,11 +374,6 @@ class MirrorTabPage(QWidget):
         for arch in VALID_ARCHETYPES:
             self.combo_team_primary.addItem(arch, arch)
 
-        self.combo_team_secondary = NoWheelComboBox(detail_card)
-        self.combo_team_secondary.addItem("(None)", "")
-        for arch in VALID_ARCHETYPES:
-            self.combo_team_secondary.addItem(arch, arch)
-
         self.spin_team_deploy = QSpinBox(detail_card)
         self.spin_team_deploy.setRange(1, 12)
 
@@ -245,18 +382,50 @@ class MirrorTabPage(QWidget):
             label = "Win Rate" if mode == "win_rate" else "Damage"
             self.combo_team_combat_auto.addItem(label, mode)
 
-        self.chk_team_round1_def = QCheckBox("Round-1 Defense for Solo", detail_card)
-        self.chk_team_reform_floor = QCheckBox("Re-Formation Each Floor", detail_card)
+        form.addRow(
+            "Primary Archetype:",
+            wrap_with_help(self.combo_team_primary, self._help("team_primary"), detail_card),
+        )
+        form.addRow(
+            "Deploy Count (1..12):",
+            wrap_with_help(self.spin_team_deploy, self._help("team_deploy"), detail_card),
+        )
+        form.addRow(
+            "Combat Auto Mode:",
+            wrap_with_help(self.combo_team_combat_auto, self._help("team_combat_auto"), detail_card),
+        )
+        detail_body.addLayout(form)
+
+        self.advanced_team_section = CollapsibleSection("Advanced Team Options", detail_card, expanded=False)
+        adv_team_parent = self.advanced_team_section.content_widget
+        adv_team_form = QFormLayout()
+        adv_team_form.setContentsMargins(0, 2, 0, 0)
+        adv_team_form.setSpacing(6)
+
+        self.combo_team_secondary = NoWheelComboBox(adv_team_parent)
+        self.combo_team_secondary.addItem("(None)", "")
+        for arch in VALID_ARCHETYPES:
+            self.combo_team_secondary.addItem(arch, arch)
+
+        self.chk_team_round1_def = QCheckBox("Round-1 Defense for Solo", adv_team_parent)
+        self.chk_team_reform_floor = QCheckBox("Re-Formation Each Floor", adv_team_parent)
         apply_no_focus(self.chk_team_round1_def)
         apply_no_focus(self.chk_team_reform_floor)
 
-        form.addRow("Primary Archetype:", self.combo_team_primary)
-        form.addRow("Secondary Archetype:", self.combo_team_secondary)
-        form.addRow("Deploy Count (1..12):", self.spin_team_deploy)
-        form.addRow("Combat Auto Mode:", self.combo_team_combat_auto)
-        form.addRow("", self.chk_team_round1_def)
-        form.addRow("", self.chk_team_reform_floor)
-        detail_body.addLayout(form)
+        adv_team_form.addRow(
+            "Secondary Archetype:",
+            wrap_with_help(self.combo_team_secondary, self._help("team_secondary"), adv_team_parent),
+        )
+        adv_team_form.addRow(
+            "",
+            wrap_with_help(self.chk_team_round1_def, self._help("team_round1_def"), adv_team_parent),
+        )
+        adv_team_form.addRow(
+            "",
+            wrap_with_help(self.chk_team_reform_floor, self._help("team_reform_floor"), adv_team_parent),
+        )
+        self.advanced_team_section.content_layout.addLayout(adv_team_form)
+        detail_body.addWidget(self.advanced_team_section)
 
         self.combo_team_primary.currentIndexChanged.connect(self._on_team_detail_edited)
         self.combo_team_secondary.currentIndexChanged.connect(self._on_team_detail_edited)
@@ -278,44 +447,61 @@ class MirrorTabPage(QWidget):
         buff_card, buff_body = make_section_card("Start Buffs", page)
         self.chk_use_starlight_buffs = QCheckBox("Enable Starlight Start Buffs", buff_card)
         apply_no_focus(self.chk_use_starlight_buffs)
-        buff_body.addWidget(self.chk_use_starlight_buffs)
-
-        self.start_buff_editor = PriorityListEditor(parent=buff_card)
-        self.start_buff_editor.list_widget.setMinimumHeight(92)
-        buff_body.addWidget(self.start_buff_editor)
+        buff_body.addWidget(wrap_with_help(self.chk_use_starlight_buffs, self._help("use_starlight_buffs"), buff_card))
         layout.addWidget(buff_card)
 
         theme_card, theme_body = make_section_card("Theme Pack Policy & Preview", page)
         self.chk_avoid_white_gossypium = QCheckBox("Avoid White Gossypium", theme_card)
         apply_no_focus(self.chk_avoid_white_gossypium)
-        theme_body.addWidget(self.chk_avoid_white_gossypium)
+        theme_body.addWidget(
+            wrap_with_help(self.chk_avoid_white_gossypium, self._help("avoid_white_gossypium"), theme_card)
+        )
+
+        self.theme_search_input = QLineEdit(theme_card)
+        self.theme_search_input.setPlaceholderText("Filter theme packs by name or ID...")
+        self.theme_search_input.textChanged.connect(self.refresh_theme_packs)
+        theme_body.addWidget(wrap_with_help(self.theme_search_input, self._help("theme_search"), theme_card))
+
+        self.theme_preview_list = QListWidget(theme_card)
+        self.theme_preview_list.setMinimumHeight(110)
+        theme_body.addWidget(self.theme_preview_list)
+
+        self.advanced_theme_section = CollapsibleSection("Advanced Theme & Start Tuning", theme_card, expanded=False)
+        adv_theme_parent = self.advanced_theme_section.content_widget
+
+        buff_priority_lbl = QLabel("Start Buff Priority:", adv_theme_parent)
+        buff_priority_lbl.setObjectName("MonoStat")
+        self.advanced_theme_section.content_layout.addWidget(
+            wrap_with_help(buff_priority_lbl, self._help("start_buff_priority"), adv_theme_parent)
+        )
+        self.start_buff_editor = PriorityListEditor(parent=adv_theme_parent)
+        self.start_buff_editor.list_widget.setMinimumHeight(92)
+        self.advanced_theme_section.content_layout.addWidget(self.start_buff_editor)
 
         theme_form = QFormLayout()
         theme_form.setContentsMargins(0, 2, 0, 2)
         theme_form.setSpacing(6)
 
-        self.spin_theme_threshold = QDoubleSpinBox(theme_card)
+        self.spin_theme_threshold = QDoubleSpinBox(adv_theme_parent)
         self.spin_theme_threshold.setRange(-999.0, 999.0)
         self.spin_theme_threshold.setDecimals(1)
         self.spin_theme_threshold.setSingleStep(5.0)
 
-        self.combo_floor5_event_mode = NoWheelComboBox(theme_card)
+        self.combo_floor5_event_mode = NoWheelComboBox(adv_theme_parent)
         self.combo_floor5_event_mode.addItem("Prefer", "prefer")
         self.combo_floor5_event_mode.addItem("Neutral", "neutral")
         self.combo_floor5_event_mode.addItem("Avoid", "avoid")
 
-        theme_form.addRow("Preferred Theme Threshold:", self.spin_theme_threshold)
-        theme_form.addRow("Floor-5 Event Pack Policy:", self.combo_floor5_event_mode)
-        theme_body.addLayout(theme_form)
-
-        self.theme_search_input = QLineEdit(theme_card)
-        self.theme_search_input.setPlaceholderText("Filter theme packs by name or ID...")
-        self.theme_search_input.textChanged.connect(self.refresh_theme_packs)
-        theme_body.addWidget(self.theme_search_input)
-
-        self.theme_preview_list = QListWidget(theme_card)
-        self.theme_preview_list.setMinimumHeight(110)
-        theme_body.addWidget(self.theme_preview_list)
+        theme_form.addRow(
+            "Preferred Theme Threshold:",
+            wrap_with_help(self.spin_theme_threshold, self._help("theme_threshold"), adv_theme_parent),
+        )
+        theme_form.addRow(
+            "Floor-5 Event Pack Policy:",
+            wrap_with_help(self.combo_floor5_event_mode, self._help("floor5_event_mode"), adv_theme_parent),
+        )
+        self.advanced_theme_section.content_layout.addLayout(theme_form)
+        theme_body.addWidget(self.advanced_theme_section)
         layout.addWidget(theme_card)
 
         shop_card, shop_body = make_section_card("Shop Strategy", page)
@@ -323,40 +509,48 @@ class MirrorTabPage(QWidget):
         self.chk_do_not_buy = QCheckBox("Do Not Buy Gifts", shop_card)
         self.chk_do_not_enhance = QCheckBox("Do Not Enhance Gifts", shop_card)
         self.chk_do_not_fuse = QCheckBox("Do Not Fuse Gifts", shop_card)
-        self.chk_enable_fixed_recipes = QCheckBox("Enable Fixed Recipes", shop_card)
-        self.chk_skill_replacement = QCheckBox("Enable Skill Replacement", shop_card)
-        self.chk_do_not_sell = QCheckBox("Do Not Sell Gifts", shop_card)
 
         for chk in (
             self.chk_do_not_heal,
             self.chk_do_not_buy,
             self.chk_do_not_enhance,
             self.chk_do_not_fuse,
-            self.chk_enable_fixed_recipes,
-            self.chk_skill_replacement,
-            self.chk_do_not_sell,
         ):
+            apply_no_focus(chk)
+
+        shop_body.addWidget(wrap_with_help(self.chk_do_not_heal, self._help("do_not_heal"), shop_card))
+        shop_body.addWidget(wrap_with_help(self.chk_do_not_buy, self._help("do_not_buy"), shop_card))
+        shop_body.addWidget(wrap_with_help(self.chk_do_not_enhance, self._help("do_not_enhance"), shop_card))
+        shop_body.addWidget(wrap_with_help(self.chk_do_not_fuse, self._help("do_not_fuse"), shop_card))
+
+        self.advanced_shop_section = CollapsibleSection("Advanced Shop Tuning", shop_card, expanded=False)
+        adv_shop_parent = self.advanced_shop_section.content_widget
+
+        self.chk_enable_fixed_recipes = QCheckBox("Enable Fixed Recipes", adv_shop_parent)
+        self.chk_skill_replacement = QCheckBox("Enable Skill Replacement", adv_shop_parent)
+        self.chk_do_not_sell = QCheckBox("Do Not Sell Gifts", adv_shop_parent)
+        for chk in (self.chk_enable_fixed_recipes, self.chk_skill_replacement, self.chk_do_not_sell):
             apply_no_focus(chk)
 
         shop_form = QFormLayout()
         shop_form.setContentsMargins(0, 2, 0, 2)
         shop_form.setSpacing(6)
 
-        self.spin_heal_hp_threshold = QDoubleSpinBox(shop_card)
+        self.spin_heal_hp_threshold = QDoubleSpinBox(adv_shop_parent)
         self.spin_heal_hp_threshold.setRange(0.0, 1.0)
         self.spin_heal_hp_threshold.setDecimals(2)
         self.spin_heal_hp_threshold.setSingleStep(0.05)
 
-        self.spin_cost_reserve = QSpinBox(shop_card)
+        self.spin_cost_reserve = QSpinBox(adv_shop_parent)
         self.spin_cost_reserve.setRange(0, 9999)
 
-        self.spin_max_normal_refresh = QSpinBox(shop_card)
+        self.spin_max_normal_refresh = QSpinBox(adv_shop_parent)
         self.spin_max_normal_refresh.setRange(0, 20)
 
-        self.spin_max_keyword_refresh = QSpinBox(shop_card)
+        self.spin_max_keyword_refresh = QSpinBox(adv_shop_parent)
         self.spin_max_keyword_refresh.setRange(0, 20)
 
-        self.combo_fuse_mode = NoWheelComboBox(shop_card)
+        self.combo_fuse_mode = NoWheelComboBox(adv_shop_parent)
         for mode in VALID_FUSE_MODES:
             label = {
                 "system_only": "System Only (Fixed Recipes)",
@@ -365,25 +559,38 @@ class MirrorTabPage(QWidget):
             }.get(mode, mode)
             self.combo_fuse_mode.addItem(label, mode)
 
-        shop_body.addWidget(self.chk_do_not_heal)
-        shop_form.addRow("Heal HP Threshold:", self.spin_heal_hp_threshold)
-        shop_body.addWidget(self.chk_do_not_buy)
-        shop_form.addRow("Cost Reserve:", self.spin_cost_reserve)
-        shop_form.addRow("Max Normal Refresh:", self.spin_max_normal_refresh)
-        shop_form.addRow("Max Keyword Refresh:", self.spin_max_keyword_refresh)
-        shop_body.addLayout(shop_form)
-        shop_body.addWidget(self.chk_do_not_enhance)
-        shop_body.addWidget(self.chk_do_not_fuse)
+        shop_form.addRow(
+            "Heal HP Threshold:",
+            wrap_with_help(self.spin_heal_hp_threshold, self._help("heal_hp_threshold"), adv_shop_parent),
+        )
+        shop_form.addRow(
+            "Cost Reserve:",
+            wrap_with_help(self.spin_cost_reserve, self._help("cost_reserve"), adv_shop_parent),
+        )
+        shop_form.addRow(
+            "Max Normal Refresh:",
+            wrap_with_help(self.spin_max_normal_refresh, self._help("max_normal_refresh"), adv_shop_parent),
+        )
+        shop_form.addRow(
+            "Max Keyword Refresh:",
+            wrap_with_help(self.spin_max_keyword_refresh, self._help("max_keyword_refresh"), adv_shop_parent),
+        )
+        shop_form.addRow(
+            "Fuse Mode:",
+            wrap_with_help(self.combo_fuse_mode, self._help("fuse_mode"), adv_shop_parent),
+        )
 
-        fuse_row = QFormLayout()
-        fuse_row.setContentsMargins(0, 2, 0, 2)
-        fuse_row.setSpacing(6)
-        fuse_row.addRow("Fuse Mode:", self.combo_fuse_mode)
-        shop_body.addLayout(fuse_row)
-
-        shop_body.addWidget(self.chk_enable_fixed_recipes)
-        shop_body.addWidget(self.chk_skill_replacement)
-        shop_body.addWidget(self.chk_do_not_sell)
+        self.advanced_shop_section.content_layout.addLayout(shop_form)
+        self.advanced_shop_section.content_layout.addWidget(
+            wrap_with_help(self.chk_enable_fixed_recipes, self._help("enable_fixed_recipes"), adv_shop_parent)
+        )
+        self.advanced_shop_section.content_layout.addWidget(
+            wrap_with_help(self.chk_skill_replacement, self._help("skill_replacement"), adv_shop_parent)
+        )
+        self.advanced_shop_section.content_layout.addWidget(
+            wrap_with_help(self.chk_do_not_sell, self._help("do_not_sell"), adv_shop_parent)
+        )
+        shop_body.addWidget(self.advanced_shop_section)
 
         layout.addWidget(shop_card)
         layout.addStretch(1)
@@ -414,7 +621,13 @@ class MirrorTabPage(QWidget):
             ach_card,
         )
         apply_no_focus(self.chk_auto_claim_achievements)
-        ach_body.addWidget(self.chk_auto_claim_achievements)
+        ach_body.addWidget(
+            wrap_with_help(
+                self.chk_auto_claim_achievements,
+                self._help("auto_claim_achievements"),
+                ach_card,
+            )
+        )
 
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 4, 0, 4)
@@ -476,8 +689,49 @@ class MirrorTabPage(QWidget):
         if matched == 0:
             self.theme_preview_list.addItem(f"(No theme packs matching {query!r})")
 
+    def _format_encounter_weight_items(self, weights: dict[str, float]) -> list[tuple[str, str, bool]]:
+        ordered_keys = sorted(
+            DAG_ENCOUNTER_KEYS,
+            key=lambda k: (-float(weights.get(k, 0.0)), DAG_ENCOUNTER_KEYS.index(k)),
+        )
+        return [
+            (
+                key,
+                f"{_ENCOUNTER_LABELS.get(key, key)} [{weights.get(key, 0.0):g}]",
+                float(weights.get(key, 0.0)) >= 0.0,
+            )
+            for key in ordered_keys
+        ]
+
+    def _detect_path_preset(self, weights: dict[str, float]) -> str:
+        for preset_key, (_label, preset_weights) in PATH_PRESETS.items():
+            if all(
+                abs(float(weights.get(k, 0.0)) - float(preset_weights.get(k, 0.0))) < 1e-6
+                for k in DAG_ENCOUNTER_KEYS
+            ):
+                return preset_key
+        return "custom"
+
+    def _on_path_preset_changed(self) -> None:
+        if self._updating_path_preset:
+            return
+        preset_key = str(self.combo_path_preset.currentData() or "custom")
+        if preset_key not in PATH_PRESETS:
+            return
+        _, preset_weights = PATH_PRESETS[preset_key]
+        merged = dict(self._base_encounter_weights)
+        merged.update(preset_weights)
+        self._base_encounter_weights = merged
+        self.encounter_weights_editor.set_items(self._format_encounter_weight_items(self._base_encounter_weights))
+        self._encounter_weights_dirty = False
+
     def _on_encounter_weights_changed(self) -> None:
         self._encounter_weights_dirty = True
+        self._updating_path_preset = True
+        try:
+            _set_combo_by_data(self.combo_path_preset, "custom")
+        finally:
+            self._updating_path_preset = False
 
     def _team_item_label(self, team: TeamProfile) -> str:
         secondary = f"/{team.secondary_archetype}" if team.secondary_archetype else ""
@@ -602,20 +856,13 @@ class MirrorTabPage(QWidget):
         _set_combo_by_data(self.combo_clash_guard, mirror.clash_guard)
 
         self._base_encounter_weights = dict(mirror.encounter_weights)
-        ordered_keys = sorted(
-            DAG_ENCOUNTER_KEYS,
-            key=lambda k: (-float(self._base_encounter_weights.get(k, 0.0)), DAG_ENCOUNTER_KEYS.index(k)),
-        )
-        weight_items = [
-            (
-                key,
-                f"{_ENCOUNTER_LABELS.get(key, key)} [{self._base_encounter_weights.get(key, 0.0):g}]",
-                float(self._base_encounter_weights.get(key, 0.0)) >= 0.0,
-            )
-            for key in ordered_keys
-        ]
-        self.encounter_weights_editor.set_items(weight_items)
+        self.encounter_weights_editor.set_items(self._format_encounter_weight_items(self._base_encounter_weights))
         self._encounter_weights_dirty = False
+        self._updating_path_preset = True
+        try:
+            _set_combo_by_data(self.combo_path_preset, self._detect_path_preset(self._base_encounter_weights))
+        finally:
+            self._updating_path_preset = False
 
         self._rebuild_team_editor_list(mirror.teams)
 

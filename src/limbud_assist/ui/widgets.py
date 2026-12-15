@@ -8,6 +8,7 @@ from typing import Any
 from PySide6.QtCore import QPoint, Qt, Signal
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -325,3 +327,124 @@ class SubTabBar(QWidget):
             return
         self.buttons[index].setChecked(True)
         self.tab_changed.emit(index)
+
+
+class HelpBadge(QLabel):
+    """Compact 16x16 circular '?' badge showing instant hover help tooltip."""
+
+    def __init__(self, help_text: str, parent: QWidget | None = None) -> None:
+        super().__init__("?", parent)
+        self._help_text = help_text
+        self.setObjectName("HelpBadge")
+        self.setFixedSize(16, 16)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setCursor(Qt.CursorShape.WhatsThisCursor)
+        apply_no_focus(self)
+        self.setToolTip(help_text)
+
+    def help_text(self) -> str:
+        """Return the configured help tooltip text."""
+        return self._help_text
+
+    def set_help_text(self, text: str) -> None:
+        """Update the help tooltip text shown on hover."""
+        self._help_text = text
+        self.setToolTip(text)
+
+    def enterEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if self._help_text:
+            QToolTip.showText(
+                self.mapToGlobal(QPoint(self.width() + 4, 0)),
+                self._help_text,
+                self,
+            )
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt override
+        QToolTip.hideText()
+        super().leaveEvent(event)
+
+
+def make_help_badge(help_text: str, parent: QWidget | None = None) -> HelpBadge:
+    """Create a 16x16 '?' HelpBadge with the given tooltip text."""
+    return HelpBadge(help_text, parent)
+
+
+def wrap_with_help(
+    widget: QWidget,
+    help_text: str,
+    parent: QWidget | None = None,
+) -> QWidget:
+    """Wrap `widget` alongside a compact HelpBadge in a tight horizontal container."""
+    container = QWidget(parent if parent is not None else widget.parentWidget())
+    layout = QHBoxLayout(container)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(4)
+
+    badge = make_help_badge(help_text, container)
+    if isinstance(widget, QCheckBox):
+        layout.addWidget(widget)
+        layout.addWidget(badge)
+        layout.addStretch(1)
+    else:
+        layout.addWidget(widget, 1)
+        layout.addWidget(badge)
+    return container
+
+
+class CollapsibleSection(QWidget):
+    """Collapsible disclosure container keeping child widgets instantiated when collapsed."""
+
+    toggled = Signal(bool)
+
+    def __init__(
+        self,
+        title: str,
+        parent: QWidget | None = None,
+        *,
+        expanded: bool = False,
+    ) -> None:
+        super().__init__(parent)
+        self._title = title
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 2, 0, 0)
+        root.setSpacing(4)
+
+        self.toggle_btn = QPushButton(self)
+        self.toggle_btn.setObjectName("CollapsibleToggleBtn")
+        self.toggle_btn.setCheckable(True)
+        apply_no_focus(self.toggle_btn)
+        root.addWidget(self.toggle_btn)
+
+        self.content_widget = QWidget(self)
+        self.content_layout = QVBoxLayout(self.content_widget)
+        self.content_layout.setContentsMargins(10, 4, 0, 2)
+        self.content_layout.setSpacing(6)
+        root.addWidget(self.content_widget)
+
+        self.toggle_btn.setChecked(bool(expanded))
+        self._apply_state(bool(expanded))
+        self.toggle_btn.toggled.connect(self._on_toggled)
+
+    def is_expanded(self) -> bool:
+        """Return whether the collapsible section body is currently expanded."""
+        return self.toggle_btn.isChecked()
+
+    def set_expanded(self, expanded: bool) -> None:
+        """Expand or collapse the section cleanly."""
+        target = bool(expanded)
+        if self.toggle_btn.isChecked() != target:
+            self.toggle_btn.setChecked(target)
+        else:
+            self._apply_state(target)
+
+    def _on_toggled(self, checked: bool) -> None:
+        self._apply_state(checked)
+        self.toggled.emit(checked)
+
+    def _apply_state(self, expanded: bool) -> None:
+        chevron = "▾" if expanded else "▸"
+        self.toggle_btn.setText(f"{chevron} {self._title}")
+        self.content_widget.setVisible(expanded)
+

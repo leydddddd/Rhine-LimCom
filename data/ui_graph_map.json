@@ -1,0 +1,539 @@
+{
+  "version": "1.0",
+  "game": "LimbusCompany",
+  "metadata": {
+    "description": "Canonical Limbus Company v1 seed UI navigation ego graph."
+  },
+  "nodes": {
+    "Lobby": {
+      "kind": "screen",
+      "description": "Main lobby screen with lower navigation bar and Enkephalin bar.",
+      "signature_paths": [
+        "MainUIScene",
+        "MainUIScene/LowerButtonGroup"
+      ],
+      "panel_types": ["LOBBY", "MAIN", "WINDOW"],
+      "popup_types": [],
+      "phase_types": ["Lobby"]
+    },
+    "Drive": {
+      "kind": "screen",
+      "description": "Stage & chapter selection hub (Drive).",
+      "signature_paths": [
+        "StageChapterSelectionScreen"
+      ],
+      "panel_types": [
+        "StageChapterSelectionScreen",
+        "STAGE_CHAPTER_SELECTION_SCREEN",
+        "STAGE_CHAPTER_SELECTION",
+        "DRIVE"
+      ],
+      "popup_types": [],
+      "phase_types": ["Stage"]
+    },
+    "MirrorDungeonEntrance": {
+      "kind": "screen",
+      "description": "Mirror Dungeon entrance scroll screen.",
+      "signature_paths": [
+        "MirrorDungeonEntranceScrollUIPanel"
+      ],
+      "panel_types": [
+        "MirrorDungeonEntrance",
+        "MIRROR_DUNGEON_ENTRANCE",
+        "MIRROR_DUNGEON"
+      ],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "LuxcavationExp": {
+      "kind": "screen",
+      "description": "EXP Luxcavation stage selection screen.",
+      "signature_paths": [
+        "ExpDungeonUIPanel"
+      ],
+      "panel_types": [
+        "EXP_DUNGEON",
+        "LUXCAVATION_EXP"
+      ],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "LuxcavationThread": {
+      "kind": "screen",
+      "description": "Thread Luxcavation stage selection screen.",
+      "signature_paths": [
+        "ThreadDungeonUIPanel"
+      ],
+      "panel_types": [
+        "THREAD_DUNGEON",
+        "LUXCAVATION_THREAD"
+      ],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "RefractionRailway": {
+      "kind": "screen",
+      "description": "Refraction Railway entrance screen.",
+      "signature_paths": [
+        "RailwayDungeonUIPanel"
+      ],
+      "panel_types": [
+        "RAILWAY_DUNGEON",
+        "REFRACTION_RAILWAY"
+      ],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MailboxPopup": {
+      "kind": "popup",
+      "description": "Mailbox overlay popup.",
+      "signature_paths": [
+        "MailboxPopup"
+      ],
+      "panel_types": [],
+      "popup_types": ["MAILBOX"],
+      "phase_types": []
+    },
+    "BattlePassPopup": {
+      "kind": "popup",
+      "description": "Limbus Battle Pass overlay popup.",
+      "signature_paths": [
+        "BattlePassUIPopup"
+      ],
+      "panel_types": [],
+      "popup_types": ["BATTLEPASS", "BATTLE_PASS"],
+      "phase_types": []
+    },
+    "EnkephalinModulePopup": {
+      "kind": "popup",
+      "description": "Enkephalin to Module conversion popup.",
+      "signature_paths": [
+        "PurchaseEnkephalinModulePopup"
+      ],
+      "panel_types": [],
+      "popup_types": ["PURCHASE_ENKEPHALIN_MODULE", "ENKEPHALIN_MODULE"],
+      "phase_types": []
+    },
+    "MirrorAchievementPopup": {
+      "kind": "popup",
+      "description": "Mirror Dungeon Achievement progress & reward claim popup.",
+      "signature_paths": [
+        "MirrordungeonAchievementUIPopup"
+      ],
+      "panel_types": [],
+      "popup_types": ["ACHIEVEMENT", "MIRROR_ACHIEVEMENT"],
+      "phase_types": []
+    },
+    "NoticePopup": {
+      "kind": "popup",
+      "description": "Announcement / notice overlay popup.",
+      "signature_paths": [
+        "NoticeUIPopup"
+      ],
+      "panel_types": [],
+      "popup_types": ["NOTICE", "SIDE_NOTICE"],
+      "phase_types": []
+    },
+    "AttendancePopup": {
+      "kind": "popup",
+      "description": "Daily login attendance reward popup.",
+      "signature_paths": [
+        "AttendanceUIPopup"
+      ],
+      "panel_types": [],
+      "popup_types": ["ATTENDANCE_REWARDS", "DAILY_LOGIN_EVENT"],
+      "phase_types": []
+    },
+    "ConfirmPopup": {
+      "kind": "popup",
+      "description": "Generic confirmation or alert dialog popup.",
+      "signature_paths": [
+        "TextOkPopup",
+        "AlarmPopup"
+      ],
+      "panel_types": [],
+      "popup_types": ["TEXT_OK", "ALARM_POPUP", "CONFIRM"],
+      "phase_types": []
+    },
+    "Combat": {
+      "kind": "barrier",
+      "description": "Active battle scene barrier.",
+      "signature_paths": ["BattleUIScene"],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": ["Battle"]
+    },
+    "MD_Map": {
+      "kind": "barrier",
+      "description": "Active Mirror Dungeon DAG floor map.",
+      "signature_paths": ["MirrorDungeonMapUIPanel"],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MD_ThemeSelect": {
+      "kind": "barrier",
+      "description": "Active Mirror Dungeon floor theme pack selection.",
+      "signature_paths": ["MirrorDungeonSelectThemeUIPanel"],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MD_Shop": {
+      "kind": "barrier",
+      "description": "Active Mirror Dungeon Rest Shop.",
+      "signature_paths": ["MirrorDungeonShopUIController"],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MD_ChoiceEvent": {
+      "kind": "barrier",
+      "description": "Active Mirror Dungeon choice event.",
+      "signature_paths": ["ChoiceEventController"],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MD_BattleReward": {
+      "kind": "barrier",
+      "description": "Active Mirror Dungeon battle reward card selection popup.",
+      "signature_paths": ["MirrorDungeonBattleRewardPopup"],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MD_EgoGiftSelect": {
+      "kind": "barrier",
+      "description": "Active Mirror Dungeon EGO Gift selection panel.",
+      "signature_paths": ["SelectEgoGiftPanel"],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MD_MountingTrial": {
+      "kind": "barrier",
+      "description": "Active Mirror Dungeon Mounting Trial gift + enemy buff selection.",
+      "signature_paths": ["SelectEgoGiftWithEnemyBuffPanel"],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MD_Constraint": {
+      "kind": "barrier",
+      "description": "Active Mirror Dungeon Hard/Constraint selection.",
+      "signature_paths": ["MirrorDungeonConstraintPanel"],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MD_StartBuff": {
+      "kind": "barrier",
+      "description": "Active Mirror Dungeon Starlight Start Buff selection.",
+      "signature_paths": ["MirrorDungeonStartBuffPanel"],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MD_StartGift": {
+      "kind": "barrier",
+      "description": "Active Mirror Dungeon starting EGO Gift category selection.",
+      "signature_paths": ["MirrorDungeonStartEgoGiftPanel"],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MD_Formation": {
+      "kind": "barrier",
+      "description": "Active Mirror Dungeon Sinner formation screen.",
+      "signature_paths": ["MirrorDungeonFormationPanel"],
+      "panel_types": ["FORMATION"],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MD_Observation": {
+      "kind": "barrier",
+      "description": "Active Mirror Dungeon EGO Gift observation screen.",
+      "signature_paths": ["MirrorDungeonObservationPanel"],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    }
+  },
+  "edges": [
+    {
+      "src": "Lobby",
+      "dst": "Drive",
+      "kind": "navigate",
+      "button_path": "MainUIScene/_driveBtn",
+      "button_text": "Drive",
+      "cost": 1.0,
+      "description": "Open Drive stage selection hub from Lobby."
+    },
+    {
+      "src": "Drive",
+      "dst": "Lobby",
+      "kind": "back",
+      "button_path": "StageChapterSelectionScreen/_backBtn",
+      "button_text": "Back",
+      "cost": 1.0,
+      "description": "Return to Lobby from Drive."
+    },
+    {
+      "src": "Drive",
+      "dst": "MirrorDungeonEntrance",
+      "kind": "navigate",
+      "button_path": "StageChapterSelectionScreen/_mirrorDungeonBtn",
+      "button_text": "Mirror Dungeon",
+      "cost": 1.0,
+      "description": "Enter Mirror Dungeon entrance screen from Drive."
+    },
+    {
+      "src": "MirrorDungeonEntrance",
+      "dst": "Drive",
+      "kind": "back",
+      "button_path": "MirrorDungeonEntranceScrollUIPanel/_backBtn",
+      "button_text": "Back",
+      "cost": 1.0,
+      "description": "Return to Drive from Mirror Dungeon entrance."
+    },
+    {
+      "src": "Drive",
+      "dst": "LuxcavationExp",
+      "kind": "navigate",
+      "button_path": "StageChapterSelectionScreen/_expDungeonBtn",
+      "button_text": "EXP Luxcavation",
+      "cost": 1.0,
+      "description": "Open EXP Luxcavation from Drive."
+    },
+    {
+      "src": "LuxcavationExp",
+      "dst": "Drive",
+      "kind": "back",
+      "button_path": "ExpDungeonUIPanel/_backBtn",
+      "button_text": "Back",
+      "cost": 1.0,
+      "description": "Return to Drive from EXP Luxcavation."
+    },
+    {
+      "src": "Drive",
+      "dst": "LuxcavationThread",
+      "kind": "navigate",
+      "button_path": "StageChapterSelectionScreen/_threadDungeonBtn",
+      "button_text": "Thread Luxcavation",
+      "cost": 1.0,
+      "description": "Open Thread Luxcavation from Drive."
+    },
+    {
+      "src": "LuxcavationThread",
+      "dst": "Drive",
+      "kind": "back",
+      "button_path": "ThreadDungeonUIPanel/_backBtn",
+      "button_text": "Back",
+      "cost": 1.0,
+      "description": "Return to Drive from Thread Luxcavation."
+    },
+    {
+      "src": "Drive",
+      "dst": "RefractionRailway",
+      "kind": "navigate",
+      "button_path": "StageChapterSelectionScreen/_railwayBtn",
+      "button_text": "Refraction Railway",
+      "cost": 1.0,
+      "description": "Open Refraction Railway from Drive."
+    },
+    {
+      "src": "RefractionRailway",
+      "dst": "Drive",
+      "kind": "back",
+      "button_path": "RailwayDungeonUIPanel/_backBtn",
+      "button_text": "Back",
+      "cost": 1.0,
+      "description": "Return to Drive from Refraction Railway."
+    },
+    {
+      "src": "Lobby",
+      "dst": "MailboxPopup",
+      "kind": "open",
+      "button_path": "MainUIScene/_mailboxBtn",
+      "button_text": "Mailbox",
+      "cost": 1.0,
+      "description": "Open Mailbox popup from Lobby."
+    },
+    {
+      "src": "MailboxPopup",
+      "dst": "Lobby",
+      "kind": "close",
+      "button_path": "MailboxPopup/_closeBtn",
+      "button_text": "Close",
+      "cost": 1.0,
+      "description": "Close Mailbox popup back to Lobby."
+    },
+    {
+      "src": "Lobby",
+      "dst": "BattlePassPopup",
+      "kind": "open",
+      "button_path": "MainUIScene/_battlePassBtn",
+      "button_text": "BattlePassUIPopup",
+      "cost": 1.0,
+      "description": "Open Battle Pass popup from Lobby."
+    },
+    {
+      "src": "BattlePassPopup",
+      "dst": "Lobby",
+      "kind": "close",
+      "button_path": "BattlePassUIPopup/_closeBtn",
+      "button_text": "Close",
+      "cost": 1.0,
+      "description": "Close Battle Pass popup back to Lobby."
+    },
+    {
+      "src": "Lobby",
+      "dst": "EnkephalinModulePopup",
+      "kind": "open",
+      "button_path": "MainUIScene/EnkephalinBar/_btnModule",
+      "button_text": "PurchaseEnkephalinModulePopup",
+      "cost": 1.0,
+      "description": "Open Enkephalin Module conversion popup from Lobby."
+    },
+    {
+      "src": "EnkephalinModulePopup",
+      "dst": "Lobby",
+      "kind": "close",
+      "button_path": "PurchaseEnkephalinModulePopup/_btnClose",
+      "button_text": "Close",
+      "cost": 1.0,
+      "description": "Close Enkephalin Module popup back to Lobby."
+    },
+    {
+      "src": "MirrorDungeonEntrance",
+      "dst": "MirrorAchievementPopup",
+      "kind": "open",
+      "button_path": "MirrorDungeonEntranceScrollUIPanel/_achievementBtn",
+      "button_text": "Achievement",
+      "cost": 1.0,
+      "description": "Open Mirror Dungeon Achievement popup."
+    },
+    {
+      "src": "MirrorAchievementPopup",
+      "dst": "MirrorDungeonEntrance",
+      "kind": "close",
+      "button_path": "MirrordungeonAchievementUIPopup/_closeBtn",
+      "button_text": "Close",
+      "cost": 1.0,
+      "description": "Close Mirror Dungeon Achievement popup."
+    },
+    {
+      "src": "NoticePopup",
+      "dst": "Lobby",
+      "kind": "unwind",
+      "button_path": "NoticeUIPopup/_closeBtn",
+      "button_text": "Close",
+      "cost": 1.0,
+      "description": "Dismiss Notice popup."
+    },
+    {
+      "src": "AttendancePopup",
+      "dst": "Lobby",
+      "kind": "unwind",
+      "button_path": "AttendanceUIPopup/_closeBtn",
+      "button_text": "Close",
+      "cost": 1.0,
+      "description": "Dismiss Attendance popup."
+    },
+    {
+      "src": "ConfirmPopup",
+      "dst": "Lobby",
+      "kind": "unwind",
+      "button_path": "TextOkPopup/_okBtn",
+      "button_text": "OK",
+      "cost": 1.0,
+      "description": "Dismiss generic confirmation popup."
+    },
+    {
+      "src": "MirrorDungeonEntrance",
+      "dst": "MD_StartBuff",
+      "kind": "enter",
+      "button_path": "MirrorDungeonEntranceScrollUIPanel/_enterBtn",
+      "button_text": "Enter",
+      "cost": 10.0,
+      "description": "Begin a Mirror Dungeon run (crosses into active-run barrier)."
+    },
+    {
+      "src": "MD_StartBuff",
+      "dst": "MD_StartGift",
+      "kind": "run_step",
+      "button_text": "Confirm",
+      "cost": 1.0
+    },
+    {
+      "src": "MD_StartGift",
+      "dst": "MD_Formation",
+      "kind": "run_step",
+      "button_text": "Confirm",
+      "cost": 1.0
+    },
+    {
+      "src": "MD_Formation",
+      "dst": "MD_ThemeSelect",
+      "kind": "run_step",
+      "button_text": "Confirm",
+      "cost": 1.0
+    },
+    {
+      "src": "MD_ThemeSelect",
+      "dst": "MD_Map",
+      "kind": "run_step",
+      "button_text": "Confirm",
+      "cost": 1.0
+    },
+    {
+      "src": "MD_Map",
+      "dst": "Combat",
+      "kind": "run_step",
+      "cost": 1.0
+    },
+    {
+      "src": "Combat",
+      "dst": "MD_BattleReward",
+      "kind": "run_step",
+      "cost": 1.0
+    },
+    {
+      "src": "MD_BattleReward",
+      "dst": "MD_EgoGiftSelect",
+      "kind": "run_step",
+      "cost": 1.0
+    },
+    {
+      "src": "MD_Map",
+      "dst": "MD_Shop",
+      "kind": "run_step",
+      "cost": 1.0
+    },
+    {
+      "src": "MD_Map",
+      "dst": "MD_ChoiceEvent",
+      "kind": "run_step",
+      "cost": 1.0
+    },
+    {
+      "src": "MD_Map",
+      "dst": "MD_MountingTrial",
+      "kind": "run_step",
+      "cost": 1.0
+    },
+    {
+      "src": "MD_Map",
+      "dst": "MD_Constraint",
+      "kind": "run_step",
+      "cost": 1.0
+    },
+    {
+      "src": "MD_Map",
+      "dst": "MD_Observation",
+      "kind": "run_step",
+      "cost": 1.0
+    }
+  ]
+}

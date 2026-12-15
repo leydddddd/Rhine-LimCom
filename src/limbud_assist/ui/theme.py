@@ -521,6 +521,11 @@ QLabel#HelpBadge {{
     font-size: 9.5px;
     font-weight: 700;
 }}
+QLabel#HelpBadge:hover {{
+    background-color: rgba(242, 183, 5, 42);
+    border: 1px solid {GOLD};
+    color: {GOLD_HOVER};
+}}
 QToolTip {{
     background-color: {OBSIDIAN};
     color: {TEXT_PRIMARY};
@@ -529,6 +534,27 @@ QToolTip {{
     padding: 4px 7px;
     font-family: {FONT_MONO};
     font-size: 9.5px;
+}}
+QPushButton#CollapsibleToggleBtn {{
+    background-color: rgba(24, 24, 29, 180);
+    border: 1px solid rgba(242, 183, 5, 56);
+    border-radius: 4px;
+    padding: 4px 8px;
+    text-align: left;
+    color: {TEXT_SECONDARY};
+    font-family: {FONT_MONO};
+    font-size: 9.5px;
+    font-weight: 600;
+}}
+QPushButton#CollapsibleToggleBtn:hover {{
+    background-color: rgba(242, 183, 5, 24);
+    border-color: {GOLD};
+    color: {GOLD_HOVER};
+}}
+QPushButton#CollapsibleToggleBtn:checked {{
+    background-color: rgba(242, 183, 5, 30);
+    border-color: rgba(242, 183, 5, 140);
+    color: {GOLD};
 }}
 """
 

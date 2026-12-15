@@ -9,6 +9,8 @@ from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QEnterEvent
 from PySide6.QtWidgets import QApplication, QLabel
 import pytest
 
@@ -16,7 +18,9 @@ from limbud_assist import cli
 from limbud_assist.config import AppConfig, TeamProfile
 from limbud_assist.masterdb.loader import MasterDB, ThemePackMeta
 from limbud_assist.ui.app import NAV_TABS, MainWindow, load_app_qss
+from limbud_assist.ui.pages_mirror import MD_HELP_TEXTS, PATH_PRESETS
 from limbud_assist.ui.theme import apply_app_theme, build_app_qss
+from limbud_assist.ui.widgets import CollapsibleSection, HelpBadge, make_help_badge, wrap_with_help
 
 
 @pytest.fixture(scope="module")
@@ -238,3 +242,140 @@ def test_cli_help_and_health_mocked(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert rc_tripped == 1
     tripped_out = capsys.readouterr().out
     assert "ACTk SpeedHackDetector: TRIPPED" in tripped_out
+
+
+def test_help_badge_and_collapsible_section_widgets(qapp: QApplication) -> None:
+    badge = make_help_badge("Initial help text")
+    assert badge.objectName() == "HelpBadge"
+    assert badge.width() == 16 and badge.height() == 16
+    assert badge.cursor().shape() == Qt.CursorShape.WhatsThisCursor
+    assert badge.focusPolicy() == Qt.FocusPolicy.NoFocus
+    assert badge.toolTip() == "Initial help text"
+
+    badge.set_help_text("Updated hover tip")
+    assert badge.toolTip() == "Updated hover tip"
+    assert badge.help_text() == "Updated hover tip"
+
+    enter_ev = QEnterEvent(QPointF(4, 4), QPointF(4, 4), QPointF(4, 4))
+    badge.enterEvent(enter_ev)
+    badge.leaveEvent(QEvent(QEvent.Type.Leave))
+
+    lbl = QLabel("Setting")
+    wrapped = wrap_with_help(lbl, "Explains setting")
+    badges = wrapped.findChildren(HelpBadge)
+    assert len(badges) == 1
+    assert badges[0].toolTip() == "Explains setting"
+
+    section = CollapsibleSection("Advanced Settings", expanded=False)
+    child = QLabel("Hidden Child", section.content_widget)
+    section.content_layout.addWidget(child)
+    assert section.is_expanded() is False
+    assert section.toggle_btn.text() == "▸ Advanced Settings"
+    assert section.content_widget.isVisible() is False
+
+    seen: list[bool] = []
+    section.toggled.connect(seen.append)
+    section.set_expanded(True)
+    assert section.is_expanded() is True
+    assert section.toggle_btn.text() == "▾ Advanced Settings"
+    assert seen == [True]
+    assert child.text() == "Hidden Child"
+
+    section.toggle_btn.click()
+    assert section.is_expanded() is False
+    assert section.toggle_btn.text() == "▸ Advanced Settings"
+    assert seen == [True, False]
+
+
+def test_mirror_presets_help_badges_and_collapsed_advanced_roundtrip(
+    main_window: MainWindow,
+) -> None:
+    mirror_page = main_window.mirror_page
+    assert len(MD_HELP_TEXTS) >= 25
+
+    # All 4 advanced sections start collapsed
+    for section in (
+        mirror_page.advanced_run_section,
+        mirror_page.advanced_team_section,
+        mirror_page.advanced_theme_section,
+        mirror_page.advanced_shop_section,
+    ):
+        assert section.is_expanded() is False
+
+    # Every Mirror sub-page has HelpBadge (?) controls attached
+    assert len(mirror_page.findChildren(HelpBadge)) >= 25
+
+    # Selecting a Path Preset updates DAG encounter weights & round-trips
+    combat_idx = mirror_page.combo_path_preset.findData("combat_heavy")
+    assert combat_idx >= 0
+    mirror_page.combo_path_preset.setCurrentIndex(combat_idx)
+    items = mirror_page.encounter_weights_editor.get_items()
+    assert items[0][0] == "HARD_BATTLE"
+
+    events_idx = mirror_page.combo_path_preset.findData("events_shops")
+    assert events_idx >= 0
+    mirror_page.combo_path_preset.setCurrentIndex(events_idx)
+    items_ev = mirror_page.encounter_weights_editor.get_items()
+    assert items_ev[0][0] == "EVENT"
+
+    # Round-trip all advanced widgets while their CollapsibleSections stay collapsed
+    cfg = AppConfig()
+    cfg.mirror.save_without_claiming = True
+    cfg.mirror.clash_guard = "pause_on_fatal"
+    cfg.mirror.theme_preferred_threshold = 42.5
+    cfg.mirror.floor5_event_pack_mode = "prefer"
+    cfg.mirror.start_buff_priority = ["buff_2"]
+    cfg.mirror.shop.heal_hp_threshold = 0.72
+    cfg.mirror.shop.cost_reserve = 250
+    cfg.mirror.shop.max_normal_refresh = 3
+    cfg.mirror.shop.max_keyword_refresh = 2
+    cfg.mirror.shop.fuse_mode = "off"
+    cfg.mirror.shop.enable_fixed_recipes = False
+    cfg.mirror.shop.skill_replacement = False
+    cfg.mirror.shop.do_not_sell = False
+    cfg.mirror.teams = [
+        TeamProfile(
+            formation_id=1,
+            name="Hybrid Team",
+            primary_archetype="Bleed",
+            secondary_archetype="Poise",
+            round1_defense_for_solo=True,
+            re_formation_each_floor=True,
+        )
+    ]
+
+    main_window.load_from_config(cfg)
+    assert mirror_page.advanced_run_section.is_expanded() is False
+    assert mirror_page.advanced_team_section.is_expanded() is False
+    assert mirror_page.advanced_theme_section.is_expanded() is False
+    assert mirror_page.advanced_shop_section.is_expanded() is False
+
+    # Mutate collapsed widgets directly and apply back to config
+    mirror_page.chk_save_without_claiming.setChecked(False)
+    mirror_page.spin_theme_threshold.setValue(18.0)
+    mirror_page.spin_cost_reserve.setValue(333)
+    mirror_page.chk_do_not_sell.setChecked(True)
+    mirror_page.chk_team_round1_def.setChecked(False)
+    mirror_page.combo_path_preset.setCurrentIndex(mirror_page.combo_path_preset.findData("combat_heavy"))
+
+    out = main_window.to_config()
+    assert out.mirror.save_without_claiming is False
+    assert out.mirror.clash_guard == "pause_on_fatal"
+    assert out.mirror.theme_preferred_threshold == pytest.approx(18.0)
+    assert out.mirror.floor5_event_pack_mode == "prefer"
+    assert out.mirror.start_buff_priority == ["buff_2"]
+    assert out.mirror.shop.heal_hp_threshold == pytest.approx(0.72)
+    assert out.mirror.shop.cost_reserve == 333
+    assert out.mirror.shop.max_normal_refresh == 3
+    assert out.mirror.shop.max_keyword_refresh == 2
+    assert out.mirror.shop.fuse_mode == "off"
+    assert out.mirror.shop.enable_fixed_recipes is False
+    assert out.mirror.shop.skill_replacement is False
+    assert out.mirror.shop.do_not_sell is True
+    assert out.mirror.teams[0].secondary_archetype == "Poise"
+    assert out.mirror.teams[0].round1_defense_for_solo is False
+    assert out.mirror.teams[0].re_formation_each_floor is True
+    assert out.mirror.encounter_weights["HARD_BATTLE"] == pytest.approx(
+        PATH_PRESETS["combat_heavy"][1]["HARD_BATTLE"]
+    )
+

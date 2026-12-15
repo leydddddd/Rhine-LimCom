@@ -1,0 +1,291 @@
+from __future__ import annotations
+
+from unittest.mock import MagicMock
+
+import pytest
+
+from limbud_assist.nav import (
+    ACTIVE_RUN_BARRIER_NODES,
+    NavEdge,
+    NavigationGraph,
+    NavNode,
+    NavStatus,
+    ScreenNavigator,
+    resolve_ui_graph,
+)
+
+
+def test_load_default_graph_has_canonical_nodes_and_barriers() -> None:
+    graph = NavigationGraph.load_default()
+    expected_screens = {
+        "Lobby",
+        "Drive",
+        "MirrorDungeonEntrance",
+        "LuxcavationExp",
+        "LuxcavationThread",
+        "RefractionRailway",
+        "MailboxPopup",
+        "BattlePassPopup",
+        "EnkephalinModulePopup",
+        "MirrorAchievementPopup",
+        "NoticePopup",
+        "AttendancePopup",
+        "ConfirmPopup",
+    }
+    assert expected_screens.issubset(graph.nodes.keys())
+    assert ACTIVE_RUN_BARRIER_NODES.issubset(graph.nodes.keys())
+    for barrier in ACTIVE_RUN_BARRIER_NODES:
+        assert graph.is_active_run_barrier(barrier) is True
+    assert graph.is_active_run_barrier("Lobby") is False
+
+
+def test_ego_graph_radii_mermaid_and_errors() -> None:
+    graph = NavigationGraph.load_default()
+
+    ego0 = graph.ego_graph("Lobby", radius=0)
+    assert ego0.node_names == frozenset({"Lobby"})
+    assert ego0.edges == ()
+
+    ego1 = graph.ego_graph("Lobby", radius=1)
+    assert "Lobby" in ego1.node_names
+    assert "Drive" in ego1.node_names
+    assert "MailboxPopup" in ego1.node_names
+    assert "MirrorDungeonEntrance" not in ego1.node_names
+
+    ego2 = graph.ego_graph("Lobby", radius=2)
+    assert "MirrorDungeonEntrance" in ego2.node_names
+
+    mermaid = ego1.to_mermaid()
+    assert mermaid.startswith("flowchart LR")
+    assert 'Lobby(["Lobby"])' in mermaid
+    assert "Drive" in mermaid
+    assert "-->" in mermaid
+
+    with pytest.raises(KeyError):
+        graph.ego_graph("DoesNotExist", radius=1)
+    with pytest.raises(ValueError):
+        graph.ego_graph("Lobby", radius=-1)
+
+
+def test_shortest_path_dijkstra_barriers_and_allowed_kinds() -> None:
+    graph = NavigationGraph.load_default()
+
+    assert graph.shortest_path("Lobby", "Lobby") == []
+
+    path = graph.shortest_path("Lobby", "MirrorDungeonEntrance")
+    assert path is not None
+    assert [(e.src, e.dst) for e in path] == [
+        ("Lobby", "Drive"),
+        ("Drive", "MirrorDungeonEntrance"),
+    ]
+
+    # Active-run barrier cannot initiate navigation out
+    assert graph.shortest_path("MD_Map", "Lobby") is None
+    assert graph.shortest_path("Combat", "MirrorDungeonEntrance") is None
+
+    # Allowed kinds filter
+    assert graph.shortest_path("Lobby", "MirrorDungeonEntrance", allowed_kinds=["open", "close"]) is None
+    assert graph.shortest_path("Lobby", "MailboxPopup", allowed_kinds=["open"]) is not None
+
+    # Never traverse *through* an active-run barrier even if an outgoing edge existed
+    custom = NavigationGraph(
+        nodes=[
+            NavNode("Start"),
+            NavNode("MD_Map", kind="barrier"),
+            NavNode("Goal"),
+        ],
+        edges=[
+            NavEdge("Start", "MD_Map", kind="navigate"),
+            NavEdge("MD_Map", "Goal", kind="navigate"),
+        ],
+    )
+    assert custom.shortest_path("Start", "Goal") is None
+    direct_to_barrier = custom.shortest_path("Start", "MD_Map")
+    assert direct_to_barrier is not None and len(direct_to_barrier) == 1
+
+
+def test_match_by_signature_paths_canvas_order_and_popup_bias() -> None:
+    graph = NavigationGraph.load_default()
+    ui_payload = {
+        "activePanels": [
+            {"kind": "UIPanel", "typeName": "MainUIScene", "isOpened": True, "path": "MainUIScene"},
+            {"kind": "UIPopup", "typeName": "NoticeUIPopup", "isOpened": True, "path": "NoticeUIPopup"},
+        ],
+        "buttons": [
+            {"path": "MainUIScene/LowerButtonGroup/_driveBtn", "interactable": True},
+            {"path": "NoticeUIPopup/_closeBtn", "interactable": True},
+        ],
+        "canvasOrder": ["MainUIScene", "NoticeUIPopup"],
+    }
+    matches = graph.match_by_signature_paths(ui_payload)
+    assert matches
+    assert matches[0][0] == "NoticePopup"
+
+
+def test_resolve_ui_graph_precedence_transition_and_ego_button_binding() -> None:
+    graph = NavigationGraph.load_default()
+
+    # 1. Transition wait overrides everything
+    trans = resolve_ui_graph(
+        {
+            "MAINUI_PANEL_TYPE": "MirrorDungeonEntrance",
+            "FadeEffect": {"active": True},
+        },
+        graph=graph,
+    )
+    assert trans.in_transition is True
+    assert trans.node == "Transition"
+
+    # 2. Popup beats active-run barrier, panel, and phase
+    popup_match = resolve_ui_graph(
+        {
+            "MAINUI_PHASE_TYPE": "Lobby",
+            "MAINUI_PANEL_TYPE": "MirrorDungeonEntrance",
+            "MAINUI_POPUP_TYPE": "NOTICE",
+        },
+        mirror_payload={"available": True, "isRunning": True},
+        graph=graph,
+    )
+    assert popup_match.node == "NoticePopup"
+    assert popup_match.source == "popup"
+
+    # 3. Active-run barrier beats panel and phase
+    md_shop = resolve_ui_graph(
+        {
+            "MAINUI_PHASE_TYPE": "Stage",
+            "MAINUI_PANEL_TYPE": "MirrorDungeonEntrance",
+        },
+        mirror_payload={"available": True, "isRunning": True, "shop": {"active": True}},
+        graph=graph,
+    )
+    assert md_shop.node == "MD_Shop"
+    assert md_shop.is_active_run_barrier is True
+
+    md_trial = resolve_ui_graph(
+        {},
+        mirror_payload={
+            "available": True,
+            "isRunning": True,
+            "egoGiftSelect": {"active": True, "isMountingTrial": True},
+        },
+        graph=graph,
+    )
+    assert md_trial.node == "MD_MountingTrial"
+    assert md_trial.is_active_run_barrier is True
+
+    # 4. Panel beats Lobby phase + ego-graph-scoped button binding
+    lobby_with_buttons = resolve_ui_graph(
+        {
+            "MAINUI_PHASE_TYPE": "Lobby",
+            "MAINUI_PANEL_TYPE": "StageChapterSelectionScreen",
+            "buttons": [
+                {
+                    "path": "StageChapterSelectionScreen/_mirrorDungeonBtn",
+                    "name": "_mirrorDungeonBtn",
+                    "text": "Mirror Dungeon",
+                    "centerX": 420,
+                    "centerY": 310,
+                    "interactable": True,
+                },
+                {
+                    "path": "UnrelatedScreen/_rogueBtn",
+                    "name": "_rogueBtn",
+                    "text": "Rogue",
+                    "centerX": 999,
+                    "centerY": 999,
+                    "interactable": True,
+                },
+            ],
+        },
+        graph=graph,
+    )
+    assert lobby_with_buttons.node == "Drive"
+    assert lobby_with_buttons.source == "panel"
+    assert "MirrorDungeonEntrance" in lobby_with_buttons.bound_buttons
+    assert lobby_with_buttons.bound_buttons["MirrorDungeonEntrance"]["centerX"] == 420
+    assert "Unrelated" not in lobby_with_buttons.bound_buttons
+
+    # 5. Phase fallback
+    lobby_phase = resolve_ui_graph({"MAINUI_PHASE_TYPE": "Lobby"}, graph=graph)
+    assert lobby_phase.node == "Lobby"
+    assert lobby_phase.source == "phase"
+
+
+def test_screen_navigator_lifecycle_barriers_unwind_retries_and_unreachable() -> None:
+    graph = NavigationGraph.load_default()
+    client = MagicMock()
+    client.click_button.return_value = {"ok": True}
+    client.click.return_value = {"ok": True}
+
+    nav = ScreenNavigator(graph, client, max_same_edge_retries=2)
+
+    # Arrival
+    client.get_ui.return_value = {"MAINUI_PANEL_TYPE": "MirrorDungeonEntrance"}
+    client.get_mirror_state.return_value = {"available": False, "isRunning": False}
+    res_arrived = nav.step_toward("MirrorDungeonEntrance")
+    assert res_arrived.status == NavStatus.ARRIVED
+
+    # Transition WAIT
+    client.get_ui.return_value = {"nav": {"inTransition": True}}
+    res_wait = nav.step_toward("MirrorDungeonEntrance")
+    assert res_wait.status == NavStatus.WAIT
+
+    # Active-run barrier block
+    client.get_ui.return_value = {"MAINUI_PHASE_TYPE": "Stage"}
+    client.get_mirror_state.return_value = {"available": True, "isRunning": True}
+    res_barrier = nav.step_toward("Lobby")
+    assert res_barrier.status == NavStatus.BLOCKED_IN_ACTIVE_RUN
+    assert res_barrier.current_node == "MD_Map"
+
+    # Unexpected blocking popup unwind
+    client.get_mirror_state.return_value = {"available": False, "isRunning": False}
+    client.get_ui.return_value = {"MAINUI_POPUP_TYPE": "NOTICE"}
+    res_unwind = nav.step_toward("MirrorDungeonEntrance")
+    assert res_unwind.status == NavStatus.STEPPED
+    assert res_unwind.edge is not None
+    assert res_unwind.edge.src == "NoticePopup"
+    assert res_unwind.edge.dst == "Lobby"
+    client.click_button.assert_called()
+
+    # Multi-hop step from Lobby -> Drive + retry cap -> STUCK
+    client.click_button.reset_mock()
+    client.get_ui.return_value = {"MAINUI_PHASE_TYPE": "Lobby"}
+    s1 = nav.step_toward("MirrorDungeonEntrance")
+    s2 = nav.step_toward("MirrorDungeonEntrance")
+    s3 = nav.step_toward("MirrorDungeonEntrance")
+    assert s1.status == NavStatus.STEPPED
+    assert s2.status == NavStatus.STEPPED
+    assert s3.status == NavStatus.STUCK
+    assert client.click_button.call_count == 2
+
+    # Unreachable when disconnected
+    coord_graph = NavigationGraph(
+        nodes=[NavNode("IsolatedA"), NavNode("CoordB"), NavNode("CoordTarget")],
+        edges=[NavEdge("CoordB", "CoordTarget", kind="navigate", fallback_x=123, fallback_y=456)],
+    )
+    coord_client = MagicMock()
+    coord_client.get_mirror_state.return_value = {"available": False}
+    coord_client.click.return_value = {"ok": True}
+    coord_nav = ScreenNavigator(coord_graph, coord_client)
+    coord_client.get_ui.return_value = {
+        "activePanels": [{"kind": "UIPanel", "typeName": "IsolatedA", "isOpened": True}]
+    }
+    # IsolatedA won't resolve unless signature_paths matches; check Unknown -> UNREACHABLE
+    res_unreach = coord_nav.step_toward("CoordTarget")
+    assert res_unreach.status == NavStatus.UNREACHABLE
+
+    # Fallback coordinate click edge
+    coord_graph2 = NavigationGraph(
+        nodes=[
+            NavNode("CoordB", signature_paths=("CoordPanelB",)),
+            NavNode("CoordTarget", signature_paths=("CoordTargetPanel",)),
+        ],
+        edges=[NavEdge("CoordB", "CoordTarget", kind="navigate", fallback_x=123, fallback_y=456)],
+    )
+    coord_nav2 = ScreenNavigator(coord_graph2, coord_client)
+    coord_client.get_ui.return_value = {
+        "activePanels": [{"kind": "UIPanel", "typeName": "CoordPanelB", "isOpened": True}]
+    }
+    res_coord = coord_nav2.step_toward("CoordTarget")
+    assert res_coord.status == NavStatus.STEPPED
+    coord_client.click.assert_called_once_with(123, 456)

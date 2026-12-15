@@ -1,0 +1,256 @@
+"""Stateful screen navigator driven by NavigationGraph and live bridge telemetry."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any
+
+from limbud_assist.logging_setup import AssistLogger
+from limbud_assist.nav.graph import NavEdge, NavigationGraph, ResolvedLocation
+from limbud_assist.nav.ui_graph import resolve_ui_graph
+
+_UNWIND_EDGE_KINDS: frozenset[str] = frozenset({"unwind", "close", "back"})
+
+
+class NavStatus(str, Enum):
+    """Outcome of a single ScreenNavigator step."""
+
+    ARRIVED = "ARRIVED"
+    STEPPED = "STEPPED"
+    WAIT = "WAIT"
+    BLOCKED_IN_ACTIVE_RUN = "BLOCKED_IN_ACTIVE_RUN"
+    UNREACHABLE = "UNREACHABLE"
+    STUCK = "STUCK"
+
+
+@dataclass(frozen=True)
+class NavStepResult:
+    """Result record returned by `ScreenNavigator.step_toward`."""
+
+    status: NavStatus
+    current_node: str
+    target_nodes: tuple[str, ...]
+    edge: NavEdge | None = None
+    message: str = ""
+    location: ResolvedLocation | None = None
+    click_result: dict[str, Any] | None = None
+
+
+class ScreenNavigator:
+    """Navigates non-combat Limbus UI screens using shortest-path graph transitions."""
+
+    def __init__(
+        self,
+        graph: NavigationGraph,
+        client: Any,
+        logger: AssistLogger | None = None,
+        *,
+        max_same_edge_retries: int = 6,
+    ) -> None:
+        self.graph = graph
+        self.client = client
+        self.logger = logger
+        self.max_same_edge_retries = max(1, int(max_same_edge_retries))
+        self._last_edge_key: tuple[str, str, str, str] | None = None
+        self._same_edge_count: int = 0
+
+    def reset(self) -> None:
+        """Reset consecutive same-edge retry state."""
+        self._last_edge_key = None
+        self._same_edge_count = 0
+
+    def _log(self, level: str, message: str) -> None:
+        if self.logger is None:
+            return
+        fn = getattr(self.logger, level, None)
+        if callable(fn):
+            fn("Nav", message)
+
+    def resolve_location(self) -> ResolvedLocation:
+        """Poll `/ui` (and `/mirror/state` when supported) and resolve to a graph location."""
+        ui_payload = self.client.get_ui()
+        mirror_payload: dict[str, Any] | None = None
+        if hasattr(self.client, "get_mirror_state"):
+            raw_mirror = self.client.get_mirror_state()
+            if isinstance(raw_mirror, dict):
+                mirror_payload = raw_mirror
+
+        match = resolve_ui_graph(ui_payload, mirror_payload, graph=self.graph)
+        return ResolvedLocation(
+            node=match.node,
+            confidence=match.confidence,
+            source=match.source,
+            in_transition=match.in_transition,
+            is_active_run_barrier=match.is_active_run_barrier,
+            matched_signatures=match.matched_signatures,
+            active_panels=match.active_panels,
+            active_popups=match.active_popups,
+            available_edges=self.graph.outgoing(match.node),
+            details={"bound_buttons": match.bound_buttons},
+        )
+
+    def _select_edge(
+        self,
+        current_node: str,
+        targets: tuple[str, ...],
+    ) -> tuple[NavEdge | None, str]:
+        node_obj = self.graph.get_node(current_node)
+        is_blocking_popup = node_obj is not None and node_obj.kind == "popup"
+
+        if is_blocking_popup:
+            path = self.graph.shortest_path(current_node, targets)
+            if path:
+                return path[0], "popup_unwind"
+            for edge in self.graph.outgoing(current_node):
+                if edge.kind in _UNWIND_EDGE_KINDS:
+                    return edge, "popup_unwind"
+            return None, ""
+
+        path = self.graph.shortest_path(current_node, targets)
+        if path:
+            return path[0], "shortest_path"
+
+        for edge in self.graph.outgoing(current_node):
+            if edge.kind in _UNWIND_EDGE_KINDS:
+                return edge, "fallback_unwind"
+        return None, ""
+
+    def _dispatch_edge_click(
+        self,
+        edge: NavEdge,
+        location: ResolvedLocation,
+    ) -> dict[str, Any] | None:
+        bound_map = location.details.get("bound_buttons") if isinstance(location.details, dict) else None
+        bound_btn = bound_map.get(edge.dst) if isinstance(bound_map, dict) else None
+
+        btn_path = edge.button_path
+        btn_text = edge.button_text
+        fx = int(edge.fallback_x or 0)
+        fy = int(edge.fallback_y or 0)
+
+        if isinstance(bound_btn, dict):
+            if not btn_path:
+                btn_path = str(bound_btn.get("path", "") or "")
+            if not btn_text:
+                btn_text = str(bound_btn.get("text", "") or "")
+            if fx <= 0:
+                fx = int(bound_btn.get("centerX", 0) or 0)
+            if fy <= 0:
+                fy = int(bound_btn.get("centerY", 0) or 0)
+
+        if btn_path or btn_text:
+            return self.client.click_button(
+                path=btn_path,
+                text=btn_text,
+                fallback_x=fx,
+                fallback_y=fy,
+            )
+        if fx > 0 or fy > 0:
+            return self.client.click(fx, fy)
+        return None
+
+    def step_toward(
+        self,
+        target_nodes: str | Iterable[str],
+        location: ResolvedLocation | None = None,
+    ) -> NavStepResult:
+        """Advance one navigation step toward any target node in `target_nodes`."""
+        targets = (
+            (target_nodes,)
+            if isinstance(target_nodes, str)
+            else tuple(str(t) for t in target_nodes)
+        )
+        loc = self.resolve_location() if location is None else location
+
+        # 1. Arrival
+        if loc.node in targets:
+            self.reset()
+            return NavStepResult(
+                status=NavStatus.ARRIVED,
+                current_node=loc.node,
+                target_nodes=targets,
+                message=f"Arrived at target node {loc.node}.",
+                location=loc,
+            )
+
+        # 2. Transition wait
+        if loc.in_transition:
+            return NavStepResult(
+                status=NavStatus.WAIT,
+                current_node=loc.node,
+                target_nodes=targets,
+                message="UI transition in progress; waiting.",
+                location=loc,
+            )
+
+        # 3. Active-run barrier guard
+        if loc.is_active_run_barrier or self.graph.is_active_run_barrier(loc.node):
+            self._log("warning", f"Navigation blocked by active-run barrier node: {loc.node}")
+            return NavStepResult(
+                status=NavStatus.BLOCKED_IN_ACTIVE_RUN,
+                current_node=loc.node,
+                target_nodes=targets,
+                message=f"Blocked inside active-run barrier: {loc.node}.",
+                location=loc,
+            )
+
+        # 4. Unexpected popup unwind / 5. Dijkstra edge step / 7. Fallback unwind
+        edge, reason = self._select_edge(loc.node, targets)
+        if edge is None:
+            self._log("warning", f"No navigation path from {loc.node} to {targets}.")
+            return NavStepResult(
+                status=NavStatus.UNREACHABLE,
+                current_node=loc.node,
+                target_nodes=targets,
+                message=f"Target {targets} unreachable from {loc.node}.",
+                location=loc,
+            )
+
+        # 6. Retry cap check
+        edge_key = (edge.src, edge.dst, edge.button_path, edge.button_text)
+        if self._last_edge_key == edge_key:
+            self._same_edge_count += 1
+        else:
+            self._last_edge_key = edge_key
+            self._same_edge_count = 1
+
+        if self._same_edge_count > self.max_same_edge_retries:
+            self._log(
+                "error",
+                f"Navigation stuck on edge {edge.src} -> {edge.dst} after {self.max_same_edge_retries} attempts.",
+            )
+            return NavStepResult(
+                status=NavStatus.STUCK,
+                current_node=loc.node,
+                target_nodes=targets,
+                edge=edge,
+                message=(
+                    f"Exceeded max_same_edge_retries ({self.max_same_edge_retries}) "
+                    f"on {edge.src} -> {edge.dst}."
+                ),
+                location=loc,
+            )
+
+        click_res = self._dispatch_edge_click(edge, loc)
+        if click_res is None:
+            return NavStepResult(
+                status=NavStatus.UNREACHABLE,
+                current_node=loc.node,
+                target_nodes=targets,
+                edge=edge,
+                message=f"Edge {edge.src} -> {edge.dst} has no button or fallback coordinates.",
+                location=loc,
+            )
+
+        self._log("info", f"Nav step ({reason}): {edge.src} -> {edge.dst}")
+        return NavStepResult(
+            status=NavStatus.STEPPED,
+            current_node=loc.node,
+            target_nodes=targets,
+            edge=edge,
+            message=f"Stepped {edge.src} -> {edge.dst} ({reason}).",
+            location=loc,
+            click_result=click_res,
+        )
