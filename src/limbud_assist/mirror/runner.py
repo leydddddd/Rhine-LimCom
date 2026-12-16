@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import inspect
 import time
 from typing import Any
 
@@ -188,11 +189,24 @@ def _extract_sin_scores(mirror: dict[str, Any]) -> dict[str, float]:
     return out
 
 
-def _parse_map_nodes(raw_nodes: Any, default_floor: int) -> tuple[list[MapNode], dict[int, str]]:
+def _supports_target_coords(click_fn: Any) -> bool:
+    try:
+        sig = inspect.signature(click_fn)
+    except (TypeError, ValueError):
+        return False
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    return has_var_kw or ("target_x" in sig.parameters and "target_y" in sig.parameters)
+
+
+def _parse_map_nodes(
+    raw_nodes: Any,
+    default_floor: int,
+) -> tuple[list[MapNode], dict[int, str], dict[int, tuple[int, int]]]:
     if not isinstance(raw_nodes, list):
-        return [], {}
+        return [], {}, {}
     nodes: list[MapNode] = []
     btn_paths: dict[int, str] = {}
+    node_coords: dict[int, tuple[int, int]] = {}
     for item in raw_nodes:
         if not isinstance(item, dict):
             continue
@@ -232,7 +246,11 @@ def _parse_map_nodes(raw_nodes: Any, default_floor: int) -> tuple[list[MapNode],
         bpath = _extract_str(item, "buttonPath", "button_path", default="")
         if bpath:
             btn_paths[nid] = bpath
-    return nodes, btn_paths
+        cx = _extract_int(item, "centerX", "center_x", default=0)
+        cy = _extract_int(item, "centerY", "center_y", default=0)
+        if cx > 0 or cy > 0:
+            node_coords[nid] = (cx, cy)
+    return nodes, btn_paths, node_coords
 
 
 def _pick_lowest_risk_option(options: list[Any]) -> int:
@@ -292,28 +310,130 @@ class MirrorDungeonRunner:
             self._default_nav = ScreenNavigator(NavigationGraph.load_default(), self.client, self.logger)
         return self._default_nav
 
-    def _resolve_ui_button_path(self, candidates: tuple[str, ...], fallback_path: str) -> str:
-        if not hasattr(self.client, "get_ui"):
-            return fallback_path
-        try:
-            ui = self.client.get_ui()
-        except BridgeError:
-            return fallback_path
+    def _resolve_ui_button_path(
+        self,
+        candidates: tuple[str, ...],
+        fallback_path: str,
+        *,
+        text_hint: str | None = None,
+        ui_payload: dict[str, Any] | None = None,
+    ) -> str:
+        ui = ui_payload
+        if ui is None:
+            if not hasattr(self.client, "get_ui"):
+                return fallback_path
+            try:
+                ui = self.client.get_ui()
+            except BridgeError:
+                return fallback_path
         if not isinstance(ui, dict):
             return fallback_path
         buttons = ui.get("buttons")
         if not isinstance(buttons, list) or not buttons:
             return fallback_path
+        hint_low = text_hint.strip().lower() if text_hint else ""
         for cand in candidates:
             cand_low = cand.lower()
+            matched_without_hint: str | None = None
             for btn in buttons:
                 if not isinstance(btn, dict) or btn.get("interactable", True) is False:
                     continue
                 bpath = str(btn.get("path", "") or "").strip()
                 bname = str(btn.get("name", "") or "").strip()
+                btext = str(btn.get("text", "") or "").strip().lower()
                 if bpath and (cand_low in bpath.lower() or bname.lower() == cand_low):
-                    return bpath
+                    if hint_low:
+                        if hint_low in btext:
+                            return bpath
+                        if matched_without_hint is None:
+                            matched_without_hint = bpath
+                    else:
+                        return bpath
+            if matched_without_hint is not None:
+                return matched_without_hint
         return fallback_path
+
+    def _click_button_with_coords(
+        self,
+        path: str,
+        text: str,
+        target_x: int | None = None,
+        target_y: int | None = None,
+    ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {"path": path, "text": text}
+        if target_x is not None and target_y is not None and (target_x > 0 or target_y > 0):
+            if _supports_target_coords(self.client.click_button):
+                kwargs["target_x"] = int(target_x)
+                kwargs["target_y"] = int(target_y)
+                kwargs["fallback_x"] = int(target_x)
+                kwargs["fallback_y"] = int(target_y)
+        return self.client.click_button(**kwargs)
+
+    def _handle_ui_overlays(self, ui_payload: dict[str, Any] | None = None) -> bool:
+        """Handle transient UI overlays (NetworkError, EgoGiftInfoPopup, ReEntry, StageInfo, DungeonFormation).
+
+        Returns True if an overlay action was dispatched and the loop should wait for the next poll.
+        """
+        ui = ui_payload
+        if ui is None:
+            if not hasattr(self.client, "get_ui"):
+                return False
+            try:
+                ui = self.client.get_ui()
+            except BridgeError:
+                return False
+        if not isinstance(ui, dict):
+            return False
+
+        buttons = ui.get("buttons")
+        if not isinstance(buttons, list) or not buttons:
+            return False
+
+        def _find_btn(*needles: str) -> dict[str, Any] | None:
+            lows = tuple(n.lower() for n in needles if n)
+            for btn in buttons:
+                if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                    continue
+                bpath = str(btn.get("path", "") or "").strip()
+                if bpath and all(n in bpath.lower() for n in lows):
+                    return btn
+            return None
+
+        retry_btn = _find_btn("[rect]errorui", "[button]retry")
+        if retry_btn is not None:
+            self.logger.warning("MD", "NetworkErrorPopup detected; clicking Retry.")
+            self.client.click_button(path=str(retry_btn.get("path", "")), text="Retry")
+            return True
+
+        gift_info_btn = _find_btn("egogiftinfopopup", "thickblackbase")
+        if gift_info_btn is not None:
+            self.logger.info("MD", "Dismissing EgoGiftInfoPopup.")
+            self.client.click_button(path=str(gift_info_btn.get("path", "")), text="")
+            return True
+
+        reentry_btn = _find_btn("[script]reentrypanel", "[button]confirmreenter")
+        if reentry_btn is not None:
+            self.logger.info("MD", "MD_ReEntryPopup detected; resuming suspended run.")
+            self.client.click_button(path=str(reentry_btn.get("path", "")), text="Resume")
+            return True
+
+        scene_low = str(ui.get("scene", "") or "").strip().lower()
+        if not scene_low or "mirrordungeon" in scene_low:
+            formation_btn = _find_btn("dungeonformationuipanel", "[button]startbattle")
+            if formation_btn is not None:
+                self.logger.info("MD", "MD_DungeonFormation detected; starting battle.")
+                self.client.click_button(path=str(formation_btn.get("path", "")), text="To Battle!")
+                return True
+
+            stage_info_btn = _find_btn("stageinfoui", "[button]enterbutton")
+            if stage_info_btn is None:
+                stage_info_btn = _find_btn("[button]enterbutton")
+            if stage_info_btn is not None:
+                self.logger.info("MD", "MD_StageInfo detected; entering stage formation.")
+                self.client.click_button(path=str(stage_info_btn.get("path", "")), text="To Battle!")
+                return True
+
+        return False
 
     def _ensure_at_entrance(self, mirror: dict[str, Any]) -> str:
         """Use ScreenNavigator to reach MirrorDungeonEntrance when outside an active run.
@@ -328,6 +448,15 @@ class MirrorDungeonRunner:
             return "ready"
         nav = self._get_navigator()
         match = resolve_ui_graph(ui_payload, mirror, graph=nav.graph)
+        if match.node == "MD_ReEntryPopup":
+            reentry_path = self._resolve_ui_button_path(
+                ("[Script]ReEntryPanel/[Button]ConfirmReEnter", "[Button]ConfirmReEnter"),
+                "[Rect]CheckPopup/PanelGroup/PopupBase/Container/[Script]ReEntryPanel/[Button]ConfirmReEnter",
+                ui_payload=ui_payload,
+            )
+            self.logger.info("MD", "MD_ReEntryPopup at entrance -> clicking Resume.")
+            self.client.click_button(path=reentry_path, text="Resume")
+            return "stepped"
         if match.node in ("MirrorDungeonEntrance", "Unknown"):
             return "ready"
         if match.is_active_run_barrier:
@@ -565,7 +694,12 @@ class MirrorDungeonRunner:
             )
             self.logger.info("MD", f"Selected battle reward card index {card_idx}.")
             self.client.click_button(path=card_path, text=f"Card_{card_idx}")
-            self.client.click_button(path="MirrorDungeonBattleRewardPopup/_btnConfirm", text="Confirm")
+            confirm_path = self._resolve_ui_button_path(
+                ("MirrorDungeonBattleRewardCardPopup/Button_Confirm", "Button_Confirm", "[Button]Confirm", "btn_confirm"),
+                "MirrorDungeonBattleRewardPopup/_btnConfirm",
+                text_hint="Confirm",
+            )
+            self.client.click_button(path=confirm_path, text="Confirm")
             return None
 
         if proc in (4, 13):
@@ -595,7 +729,12 @@ class MirrorDungeonRunner:
                 path=gift_btn_paths.get(chosen_gid, f"SelectEgoGiftPanel/Gift_{chosen_gid}"),
                 text=str(chosen_gid),
             )
-            self.client.click_button(path="SelectEgoGiftPanel/_btnConfirm", text="Confirm")
+            confirm_path = self._resolve_ui_button_path(
+                ("SelectEgoGiftPanel/[Button]Confirm", "[Button]Confirm", "btn_confirm"),
+                "SelectEgoGiftPanel/_btnConfirm",
+                text_hint="Confirm",
+            )
+            self.client.click_button(path=confirm_path, text="Confirm")
             return None
 
         if proc == 5:
@@ -624,7 +763,12 @@ class MirrorDungeonRunner:
             )
             self.logger.info("MD", f"Selected Mounting Trial pair index {pair_idx}.")
             self.client.click_button(path=pair_path, text=f"Pair_{pair_idx}")
-            self.client.click_button(path="SelectEgoGiftWithEnemyBuffPanel/_btnConfirm", text="Confirm")
+            confirm_path = self._resolve_ui_button_path(
+                ("SelectEgoGiftWithEnemyBuffPanel/[Button]Confirm", "[Button]Confirm", "btn_confirm"),
+                "SelectEgoGiftWithEnemyBuffPanel/_btnConfirm",
+                text_hint="Confirm",
+            )
+            self.client.click_button(path=confirm_path, text="Confirm")
             return None
 
         if proc == 11:
@@ -675,53 +819,117 @@ class MirrorDungeonRunner:
                 path=f"MirrorDungeonShopUIController/Revive_{action.target_id or 0}",
                 text="Revive",
             )
-            self.client.click_button(path="MirrorDungeonShopUIController/_btnConfirm", text="Confirm")
+            confirm_path = self._resolve_ui_button_path(
+                ("MirrorDungeonShopUI_Season5/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "[Button]Confirm"),
+                "MirrorDungeonShopUIController/_btnConfirm",
+                text_hint="Confirm",
+            )
+            self.client.click_button(path=confirm_path, text="Confirm")
         elif action.kind == "heal":
-            self.client.click_button(path="MirrorDungeonShopUIController/btn_heal", text="Heal")
-            self.client.click_button(path="MirrorDungeonShopUIController/_btnConfirm", text="Confirm")
+            heal_path = self._resolve_ui_button_path(
+                ("MirrorDungeonShopUI_Season5/Item_Heal", "Item_Heal", "btn_heal"),
+                "MirrorDungeonShopUIController/btn_heal",
+                text_hint="Heal",
+            )
+            self.client.click_button(path=heal_path, text="Heal")
+            confirm_path = self._resolve_ui_button_path(
+                ("MirrorDungeonShopUI_Season5/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "[Button]Confirm"),
+                "MirrorDungeonShopUIController/_btnConfirm",
+                text_hint="Confirm",
+            )
+            self.client.click_button(path=confirm_path, text="Confirm")
         elif action.kind == "buy":
             self.client.click_button(
                 path=f"MirrorDungeonShopUIController/Slot_{action.target_id}",
                 text=str(action.target_id),
             )
-            self.client.click_button(path="MirrorDungeonShopUIController/_btnConfirm", text="Confirm")
+            confirm_path = self._resolve_ui_button_path(
+                ("MirrorDungeonShopUI_Season5/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "[Button]Confirm"),
+                "MirrorDungeonShopUIController/_btnConfirm",
+                text_hint="Confirm",
+            )
+            self.client.click_button(path=confirm_path, text="Confirm")
         elif action.kind == "refresh_keyword":
+            rk_path = self._resolve_ui_button_path(
+                ("MirrorDungeonShopUI_Season5/Item_RefreshKeyword", "Item_RefreshKeyword", "btn_refresh_keyword"),
+                "MirrorDungeonShopUIController/btn_refresh_keyword",
+            )
             self.client.click_button(
-                path="MirrorDungeonShopUIController/btn_refresh_keyword",
+                path=rk_path,
                 text=action.keyword or team.primary_archetype,
             )
         elif action.kind == "refresh_normal":
-            self.client.click_button(path="MirrorDungeonShopUIController/btn_refresh_normal", text="Refresh")
+            rn_path = self._resolve_ui_button_path(
+                ("MirrorDungeonShopUI_Season5/Item_Refresh", "Item_Refresh", "btn_refresh_normal"),
+                "MirrorDungeonShopUIController/btn_refresh_normal",
+                text_hint="Refresh",
+            )
+            self.client.click_button(path=rn_path, text="Refresh")
         elif action.kind == "enhance":
             self.client.click_button(
                 path=f"MirrorDungeonShopUIController/Enhance_{action.target_id}",
                 text=str(action.target_id),
             )
-            self.client.click_button(path="MirrorDungeonShopUIController/_btnConfirm", text="Confirm")
+            confirm_path = self._resolve_ui_button_path(
+                ("MirrorDungeonShopUI_Season5/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "[Button]Confirm"),
+                "MirrorDungeonShopUIController/_btnConfirm",
+                text_hint="Confirm",
+            )
+            self.client.click_button(path=confirm_path, text="Confirm")
         elif action.kind in ("fuse_recipe", "fuse_roll"):
             for gid in action.ingredient_ids:
                 self.client.click_button(path=f"MirrorDungeonShopUIController/FuseGift_{gid}", text=str(gid))
-            self.client.click_button(path="MirrorDungeonShopUIController/btn_fuse", text="Fuse")
-            self.client.click_button(path="MirrorDungeonShopUIController/_btnConfirm", text="Confirm")
+            fuse_path = self._resolve_ui_button_path(
+                ("MirrorDungeonShopUI_Season5/Item_EgoGiftComposite", "Item_EgoGiftComposite", "btn_fuse"),
+                "MirrorDungeonShopUIController/btn_fuse",
+                text_hint="Fuse",
+            )
+            self.client.click_button(path=fuse_path, text="Fuse")
+            confirm_path = self._resolve_ui_button_path(
+                ("MirrorDungeonShopUI_Season5/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "[Button]Confirm"),
+                "MirrorDungeonShopUIController/_btnConfirm",
+                text_hint="Confirm",
+            )
+            self.client.click_button(path=confirm_path, text="Confirm")
         elif action.kind == "skill_replace":
+            sr_path = self._resolve_ui_button_path(
+                ("MirrorDungeonShopUI_Season5/Item_ChangeFormation", "Item_ChangeFormation", "SkillReplace"),
+                f"MirrorDungeonShopUIController/SkillReplace_{action.target_id or 0}",
+            )
             self.client.click_button(
-                path=f"MirrorDungeonShopUIController/SkillReplace_{action.target_id or 0}",
+                path=sr_path,
                 text="SkillReplace",
             )
-            self.client.click_button(path="MirrorDungeonShopUIController/_btnConfirm", text="Confirm")
+            confirm_path = self._resolve_ui_button_path(
+                ("MirrorDungeonShopUI_Season5/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "[Button]Confirm"),
+                "MirrorDungeonShopUIController/_btnConfirm",
+                text_hint="Confirm",
+            )
+            self.client.click_button(path=confirm_path, text="Confirm")
         elif action.kind == "sell":
             self.client.click_button(
                 path=f"MirrorDungeonShopUIController/Sell_{action.target_id}",
                 text=str(action.target_id),
             )
-            self.client.click_button(path="MirrorDungeonShopUIController/_btnConfirm", text="Confirm")
+            confirm_path = self._resolve_ui_button_path(
+                ("MirrorDungeonShopUI_Season5/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "[Button]Confirm"),
+                "MirrorDungeonShopUIController/_btnConfirm",
+                text_hint="Confirm",
+            )
+            self.client.click_button(path=confirm_path, text="Confirm")
         else:
-            self.client.click_button(path="MirrorDungeonShopUIController/btn_leave", text="Leave")
+            leave_path = self._resolve_ui_button_path(
+                ("MirrorDungeonShopUI_Season5/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "btn_leave"),
+                "MirrorDungeonShopUIController/btn_leave",
+                text_hint="Leave",
+            )
+            self.client.click_button(path=leave_path, text="Leave")
 
     def _handle_event(self, mirror: dict[str, Any], floor: int) -> None:
         self._emit_status(f"MD F{floor} · EVENT")
         choice_ev = mirror.get("choiceEvent")
-        if isinstance(choice_ev, dict) and choice_ev.get("active") is True:
+        is_live_choice_ev = isinstance(choice_ev, dict) and choice_ev.get("active") is True
+        if is_live_choice_ev:
             event_data = choice_ev
         elif isinstance(mirror.get("event"), dict):
             event_data = mirror["event"]
@@ -729,23 +937,82 @@ class MirrorDungeonRunner:
             event_data = mirror
         event_id = _extract_int(event_data, "eventId", "event_id", "id", default=0)
         options = event_data.get("options") or event_data.get("choices") or []
-        sin_scores = _extract_sin_scores(mirror)
-        opt_idx = choose_event_option(
-            event_id,
-            options,
-            sin_scores,
-            self.db,
-            self.cfg.mirror.avoid_white_gossypium,
+        personalities = event_data.get("personalities") or []
+
+        if isinstance(options, list) and options:
+            sin_scores = _extract_sin_scores(mirror)
+            opt_idx = choose_event_option(
+                event_id,
+                options,
+                sin_scores,
+                self.db,
+                self.cfg.mirror.avoid_white_gossypium,
+            )
+            chosen_opt = (
+                options[opt_idx]
+                if 0 <= opt_idx < len(options) and isinstance(options[opt_idx], dict)
+                else {}
+            )
+            opt_path = _extract_str(chosen_opt, "buttonPath", "button_path") or f"ChoiceEventController/Option_{opt_idx}"
+            self.logger.info("Event", f"Event #{event_id}: choosing option {opt_idx}.")
+            self.client.click_button(path=opt_path, text=f"Option_{opt_idx}")
+            proceed_path = self._resolve_ui_button_path(
+                ("ChoiceEventController/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "_btnProceed"),
+                "ChoiceEventController/_btnProceed",
+                text_hint="Proceed",
+            )
+            self.client.click_button(path=proceed_path, text="Proceed")
+            return
+
+        if isinstance(personalities, list) and personalities:
+            selectable = [
+                p
+                for p in personalities
+                if isinstance(p, dict) and not bool(p.get("cantSelect", False))
+            ]
+            pool = selectable or [p for p in personalities if isinstance(p, dict)]
+            if pool:
+                best_p = max(
+                    pool,
+                    key=lambda p: (
+                        float(p.get("successRate", 0.0) or 0.0),
+                        -int(p.get("index", 0) or 0),
+                    ),
+                )
+                p_idx = _extract_int(best_p, "index", default=0)
+                sinner_id = _extract_int(best_p, "sinnerId", "sinner_id", default=0)
+                p_path = _extract_str(best_p, "buttonPath", "button_path") or f"ChoiceEventController/Personality_{p_idx}"
+                px = _extract_int(best_p, "centerX", "center_x", default=0)
+                py = _extract_int(best_p, "centerY", "center_y", default=0)
+                self.logger.info(
+                    "Event",
+                    f"Event #{event_id} COIN_EVENT: choosing sinnerId={sinner_id} (idx={p_idx}, rate={best_p.get('successRate')}).",
+                )
+                self._click_button_with_coords(
+                    p_path,
+                    f"Sinner_{sinner_id}" if sinner_id > 0 else f"Personality_{p_idx}",
+                    target_x=px if px > 0 or py > 0 else None,
+                    target_y=py if px > 0 or py > 0 else None,
+                )
+                proceed_path = self._resolve_ui_button_path(
+                    ("ChoiceEventController/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "_btnProceed"),
+                    "ChoiceEventController/_btnProceed",
+                    text_hint="Commence",
+                )
+                self.client.click_button(path=proceed_path, text="Commence")
+                return
+
+        if is_live_choice_ev and hasattr(self.client, "advance_choice_event"):
+            self.logger.info("Event", f"Event #{event_id}: advancing narration/result via advance_choice_event.")
+            self.client.advance_choice_event()
+            return
+
+        proceed_path = self._resolve_ui_button_path(
+            ("ChoiceEventController/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "_btnProceed"),
+            "ChoiceEventController/_btnProceed",
+            text_hint="Proceed",
         )
-        chosen_opt = (
-            options[opt_idx]
-            if isinstance(options, list) and 0 <= opt_idx < len(options) and isinstance(options[opt_idx], dict)
-            else {}
-        )
-        opt_path = _extract_str(chosen_opt, "buttonPath", "button_path") or f"ChoiceEventController/Option_{opt_idx}"
-        self.logger.info("Event", f"Event #{event_id}: choosing option {opt_idx}.")
-        self.client.click_button(path=opt_path, text=f"Option_{opt_idx}")
-        self.client.click_button(path="ChoiceEventController/_btnProceed", text="Proceed")
+        self.client.click_button(path=proceed_path, text="Proceed")
 
     def _handle_battle(self, team: TeamProfile, floor: int) -> str | None:
         """Handle one combat poll tick. Returns 'paused_abort'/'defeat' or None."""
@@ -804,11 +1071,16 @@ class MirrorDungeonRunner:
 
         if b_phase == "END_STAGE":
             result = _extract_str(battle, "result", "outcome", default="victory").lower()
+            confirm_path = self._resolve_ui_button_path(
+                ("BattleResultPanel/[Button]Confirm", "[Button]Confirm", "btn_confirm"),
+                "BattleResultPopup/_btnConfirm",
+                text_hint="Confirm",
+            )
             if result == "defeat":
                 self.logger.warning("Combat", "Battle ended in defeat.")
-                self.client.click_button(path="BattleResultPopup/_btnConfirm", text="Confirm")
+                self.client.click_button(path=confirm_path, text="Confirm")
                 return "defeat"
-            self.client.click_button(path="BattleResultPopup/_btnConfirm", text="Confirm")
+            self.client.click_button(path=confirm_path, text="Confirm")
             return None
 
         return None
@@ -881,15 +1153,39 @@ class MirrorDungeonRunner:
                 self.logger.info("MD", f"Run #{run_idx + 1} cleared cleanly.")
                 return "completed"
 
-            # 3. Entrance / Lobby
-            if (
+            # 3. Entrance / Lobby (also catch suspended runs when live UI is still on MainUIScene)
+            at_main_ui_entrance = (
                 is_running is False
                 or phase in ("ENTRANCE", "LOBBY", "IDLE")
                 or active_panel == "MirrorDungeonEntranceScrollUIPanel"
-            ):
+            )
+            if not at_main_ui_entrance and not run_entered and hasattr(self.client, "get_ui"):
+                try:
+                    probe_ui = self.client.get_ui()
+                except BridgeError:
+                    probe_ui = None
+                if isinstance(probe_ui, dict):
+                    probe_scene = str(probe_ui.get("scene", "") or "").strip().lower()
+                    if "mainui" in probe_scene:
+                        probe_match = resolve_ui_graph(
+                            probe_ui, mirror, graph=self._get_navigator().graph
+                        )
+                        if probe_match.node not in (
+                            "MD_StartBuff",
+                            "MD_StartGift",
+                            "MD_Observation",
+                            "MD_Formation",
+                        ):
+                            at_main_ui_entrance = True
+
+            if at_main_ui_entrance:
                 if run_entered and is_running is False and not remain_events:
                     self._emit_status("MD COMPLETE")
                     return "completed"
+                if run_entered and self._handle_ui_overlays():
+                    if self.poll_interval_sec > 0.0:
+                        time.sleep(self.poll_interval_sec)
+                    continue
                 if not run_entered:
                     try:
                         nav_state = self._ensure_at_entrance(mirror)
@@ -925,6 +1221,13 @@ class MirrorDungeonRunner:
                 continue
 
             run_entered = True
+
+            # 3b. Handle transient UI overlays (NetworkErrorPopup, EgoGiftInfoPopup, ReEntry, StageInfo, DungeonFormation)
+            if not (remain_events and remain_events[0] in (2, 8)):
+                if self._handle_ui_overlays():
+                    if self.poll_interval_sec > 0.0:
+                        time.sleep(self.poll_interval_sec)
+                    continue
 
             # 4. Pending MIRROR_DUNGEON_PROCESS_TYPES
             if remain_events:
@@ -1006,7 +1309,7 @@ class MirrorDungeonRunner:
                     raw_nodes = mirror["map"].get("nodes") or []
                 if not raw_nodes and isinstance(mirror.get("dungeonMap"), dict):
                     raw_nodes = mirror["dungeonMap"].get("nodes") or []
-                nodes, btn_paths = _parse_map_nodes(raw_nodes, floor)
+                nodes, btn_paths, node_coords = _parse_map_nodes(raw_nodes, floor)
                 if nodes and current_node_id >= 0:
                     party_units = _extract_party_units(mirror)
                     avg_hp, any_dead = _party_health_summary(party_units)
@@ -1025,7 +1328,13 @@ class MirrorDungeonRunner:
                             decision.next_node_id,
                             f"MirrorDungeonManager/Node_{decision.next_node_id}/btn_node",
                         )
-                        self.client.click_button(path=bpath, text=f"Node_{decision.next_node_id}")
+                        coords = node_coords.get(decision.next_node_id)
+                        self._click_button_with_coords(
+                            bpath,
+                            f"Node_{decision.next_node_id}",
+                            target_x=coords[0] if coords else None,
+                            target_y=coords[1] if coords else None,
+                        )
 
             if self.poll_interval_sec > 0.0:
                 time.sleep(self.poll_interval_sec)

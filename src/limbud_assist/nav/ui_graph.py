@@ -28,6 +28,8 @@ _POPUP_TYPE_TO_NODE: dict[str, str] = {
     "TEXT_OK": "ConfirmPopup",
     "ALARM_POPUP": "ConfirmPopup",
     "CONFIRM": "ConfirmPopup",
+    "EGO_GIFT_INFO": "MD_EgoGiftInfoPopup",
+    "EGOGIFTINFOPOPUP": "MD_EgoGiftInfoPopup",
 }
 
 _PANEL_TYPE_TO_NODE: dict[str, str] = {
@@ -90,6 +92,19 @@ _PROCESS_TYPE_TO_NODE: dict[str, str] = {
 _IGNORED_ENUM_VALUES: frozenset[str] = frozenset({"", "NONE", "NULL", "0"})
 _IGNORED_PANEL_NAMES: frozenset[str] = frozenset({"FADEEFFECT", "FADEEFFECTUIPANEL", "UNITASKFADEEFFECTUIPANEL"})
 _IGNORED_POPUP_NAMES: frozenset[str] = frozenset({"ELEMENTTOOLTIP", "SIDE_NOTICE"})
+
+_MD_START_BUFF_TOKENS: frozenset[str] = frozenset(
+    {"MIRROR_DUNGEON_START_BUFF", "MIRRORDUNGEONSTARTBUFFCARDUIPANEL"}
+)
+_MD_START_GIFT_TOKENS: frozenset[str] = frozenset(
+    {"SELECT_EGO_GIFT_AS_CATEGORY", "SELECTEGOGIFTCATEGORYSETUIPANEL"}
+)
+_MD_OBSERVATION_TOKENS: frozenset[str] = frozenset(
+    {"OBSERVATION_EGOGIFT", "OBSERVATIONEGOGIFTUI", "SELECT_OBSERVATION_EGOGIFT"}
+)
+_MD_FORMATION_TOKENS: frozenset[str] = frozenset(
+    {"FORMATION", "FORMATIONUIPANEL", "SELECT_PERSONALITY_FOR_DUNGEON"}
+)
 
 
 @dataclass(frozen=True)
@@ -250,14 +265,112 @@ def _lookup_node_from_candidates(
     return resolved[-1]
 
 
+def _detect_network_error_popup(ui_payload: dict[str, Any]) -> bool:
+    raw_panels = ui_payload.get("activePanels", ())
+    if isinstance(raw_panels, list):
+        for panel in raw_panels:
+            if not isinstance(panel, dict) or panel.get("isOpened", True) is False:
+                continue
+            type_name = str(panel.get("typeName", "") or "").strip().lower()
+            path = str(panel.get("path", "") or "").strip().lower()
+            if type_name == "errorui" or path == "errorui" or path.endswith("/errorui") or path.endswith("[rect]errorui"):
+                return True
+    raw_buttons = ui_payload.get("buttons", ())
+    if isinstance(raw_buttons, list):
+        for btn in raw_buttons:
+            if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                continue
+            path = str(btn.get("path", "") or "").strip().lower()
+            if "[rect]errorui" in path and "[button]retry" in path:
+                return True
+    return False
+
+
+def _detect_reentry_popup(ui_payload: dict[str, Any]) -> bool:
+    raw_buttons = ui_payload.get("buttons", ())
+    if isinstance(raw_buttons, list):
+        for btn in raw_buttons:
+            if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                continue
+            path = str(btn.get("path", "") or "").strip().lower()
+            if "[script]reentrypanel" in path and "[button]confirmreenter" in path:
+                return True
+    return False
+
+
+def _detect_ego_gift_info_popup(ui_payload: dict[str, Any]) -> bool:
+    raw_panels = ui_payload.get("activePanels", ())
+    if isinstance(raw_panels, list):
+        for panel in raw_panels:
+            if not isinstance(panel, dict) or panel.get("isOpened", True) is False:
+                continue
+            type_name = str(panel.get("typeName", "") or "").strip().lower()
+            popup_type = str(panel.get("popupType", "") or "").strip().lower()
+            if type_name == "egogiftinfopopup" or popup_type in ("ego_gift_info", "egogiftinfopopup"):
+                return True
+    raw_buttons = ui_payload.get("buttons", ())
+    if isinstance(raw_buttons, list):
+        for btn in raw_buttons:
+            if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                continue
+            path = str(btn.get("path", "") or "").strip().lower()
+            if "egogiftinfopopup" in path and "thickblackbase" in path:
+                return True
+    return False
+
+
+def _has_button_path(ui_payload: dict[str, Any], *substrings: str) -> bool:
+    raw_buttons = ui_payload.get("buttons", ())
+    if not isinstance(raw_buttons, list):
+        return False
+    needles = tuple(s.lower() for s in substrings if s)
+    for btn in raw_buttons:
+        if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+            continue
+        path = str(btn.get("path", "") or "").strip().lower()
+        if path and all(needle in path for needle in needles):
+            return True
+    return False
+
+
 def _resolve_barrier(
     ui_payload: dict[str, Any],
     mirror_payload: dict[str, Any] | None,
+    panel_cands: list[str] | None = None,
 ) -> tuple[str, str] | None:
-    if isinstance(mirror_payload, dict) and mirror_payload.get("available", True) is not False:
-        dungeon_id = mirror_payload.get("dungeonId", 1)
-        has_valid_dungeon = dungeon_id != -1
+    scene = str(ui_payload.get("scene", "") or "").strip().lower()
+    if "battle" in scene:
+        return "Combat", "scene"
 
+    if panel_cands is None:
+        _, _, panel_cands, _ = _extract_opened_panels_and_popups(ui_payload)
+    panel_tokens = {tok.replace("-", "_") for tok in panel_cands}
+
+    mirror_valid = isinstance(mirror_payload, dict) and mirror_payload.get("available", True) is not False
+    dungeon_id = mirror_payload.get("dungeonId", 1) if mirror_valid and isinstance(mirror_payload, dict) else 1
+    has_valid_dungeon = dungeon_id != -1
+
+    # When explicitly on MainUIScene, suspended MD runs (mirror.isRunning=True) must NOT
+    # block Lobby/Drive/MirrorDungeonEntrance navigation; only active MD setup panels count.
+    if scene and "mainui" in scene:
+        if panel_tokens & _MD_START_BUFF_TOKENS:
+            return "MD_StartBuff", "panel"
+        if panel_tokens & _MD_START_GIFT_TOKENS:
+            return "MD_StartGift", "panel"
+        if panel_tokens & _MD_OBSERVATION_TOKENS:
+            return "MD_Observation", "panel"
+        if (
+            (panel_tokens & _MD_FORMATION_TOKENS)
+            and mirror_valid
+            and isinstance(mirror_payload, dict)
+            and mirror_payload.get("isRunning")
+            and has_valid_dungeon
+            and _norm_token(mirror_payload.get("processType")) == "SELECTSTARTCHARACTER"
+        ):
+            return "MD_Formation", "mirror_state"
+        return None
+
+    if mirror_valid and isinstance(mirror_payload, dict) and (not scene or "mirrordungeon" in scene):
         ego_gift = mirror_payload.get("egoGiftSelect")
         if isinstance(ego_gift, dict) and ego_gift.get("active") and (has_valid_dungeon or ego_gift.get("panelActive")):
             if ego_gift.get("isMountingTrial"):
@@ -285,9 +398,11 @@ def _resolve_barrier(
         ):
             return "MD_ThemeSelect", "mirror_state"
 
-        scene = str(ui_payload.get("scene", "") or "").lower()
-        if "battle" in scene:
-            return "Combat", "scene"
+        if "mirrordungeon" in scene:
+            if _has_button_path(ui_payload, "dungeonformationuipanel", "[button]startbattle"):
+                return "MD_DungeonFormation", "signature"
+            if _has_button_path(ui_payload, "stageinfoui", "[button]enterbutton"):
+                return "MD_StageInfo", "signature"
 
         if mirror_payload.get("isRunning") and has_valid_dungeon:
             proc_tok = _norm_token(mirror_payload.get("processType"))
@@ -295,9 +410,6 @@ def _resolve_barrier(
                 return _PROCESS_TYPE_TO_NODE[proc_tok], "mirror_state"
             return "MD_Map", "mirror_state"
 
-    scene = str(ui_payload.get("scene", "") or "").lower()
-    if "battle" in scene:
-        return "Combat", "scene"
     return None
 
 
@@ -404,8 +516,25 @@ def resolve_ui_graph(
             active_popups=tuple(popup_labels),
         )
 
-    # 1. Popup precedence
+    # 1. Popup precedence (NetworkErrorPopup overrides everything so transient errors auto-retry)
+    if _detect_network_error_popup(payload):
+        return UiNodeMatch(
+            node="NetworkErrorPopup",
+            confidence=0.99,
+            source="popup",
+            in_transition=False,
+            is_active_run_barrier=False,
+            active_panels=tuple(panel_labels),
+            active_popups=tuple(popup_labels),
+            bound_buttons=_bind_ego_buttons("NetworkErrorPopup", payload, graph),
+        )
+
     popup_node = _lookup_node_from_candidates(popup_cands, _POPUP_TYPE_TO_NODE, graph, "popup_types")
+    if popup_node is None:
+        if _detect_reentry_popup(payload):
+            popup_node = "MD_ReEntryPopup"
+        elif _detect_ego_gift_info_popup(payload):
+            popup_node = "MD_EgoGiftInfoPopup"
     if popup_node is not None:
         return UiNodeMatch(
             node=popup_node,
@@ -419,7 +548,7 @@ def resolve_ui_graph(
         )
 
     # 2. Active-run barrier precedence
-    barrier = _resolve_barrier(payload, mirror_payload)
+    barrier = _resolve_barrier(payload, mirror_payload, panel_cands=panel_cands)
     if barrier is not None:
         barrier_node, barrier_src = barrier
         return UiNodeMatch(

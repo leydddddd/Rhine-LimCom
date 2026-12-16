@@ -76,6 +76,41 @@ internal sealed class StaticDataService
                     var name = string.Empty;
                     try { name = gift.GetName() ?? string.Empty; } catch { }
 
+                    var price = 0;
+                    var attrType = string.Empty;
+                    var maxUpgrade = 0;
+                    var isHardShip = false;
+                    var isConstraint = false;
+                    var isNotForCombine = false;
+                    var isNoSale = false;
+                    var tagList = new List<string>();
+                    try
+                    {
+                        price = gift.Price;
+                        attrType = gift.AttributeType.ToString();
+                        try { maxUpgrade = gift.GetMaxUpgradeLevel(); } catch { }
+                        try { isHardShip = gift.IsHardShip(); } catch { }
+                        try { isConstraint = gift.IsConstraint(); } catch { }
+                        try { isNotForCombine = gift.IsNotForCombineIngredient(); } catch { }
+                        try { isNoSale = gift.IsNoSale(); } catch { }
+                        var rawTags = gift.tag;
+                        if (rawTags != null)
+                        {
+                            for (var t = 0; t < rawTags.Length; t++)
+                            {
+                                var tagVal = rawTags[t];
+                                if (!string.IsNullOrWhiteSpace(tagVal))
+                                {
+                                    tagList.Add(tagVal);
+                                }
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
                     giftMeta[id] = (kw, tier);
 
                     writer.WriteStartObject();
@@ -84,21 +119,9 @@ internal sealed class StaticDataService
                     writer.WriteString("name", name);
                     writer.WriteNumber("tier", tier);
                     writer.WriteString("keyword", kw);
-                    writer.WriteNumber("price", gift.Price);
-                    writer.WriteNumber("combineCost", gift.Price);
-                    writer.WriteString("attributeType", gift.AttributeType.ToString());
-
-                    var maxUpgrade = 0;
-                    var isHardShip = false;
-                    var isConstraint = false;
-                    var isNotForCombine = false;
-                    var isNoSale = false;
-                    try { maxUpgrade = gift.GetMaxUpgradeLevel(); } catch { }
-                    try { isHardShip = gift.IsHardShip(); } catch { }
-                    try { isConstraint = gift.IsConstraint(); } catch { }
-                    try { isNotForCombine = gift.IsNotForCombineIngredient(); } catch { }
-                    try { isNoSale = gift.IsNoSale(); } catch { }
-
+                    writer.WriteNumber("price", price);
+                    writer.WriteNumber("combineCost", price);
+                    writer.WriteString("attributeType", attrType);
                     writer.WriteNumber("maxUpgradeLevel", maxUpgrade);
                     writer.WriteBoolean("isHardShip", isHardShip);
                     writer.WriteBoolean("isConstraint", isConstraint);
@@ -106,17 +129,9 @@ internal sealed class StaticDataService
                     writer.WriteBoolean("isNoSale", isNoSale);
 
                     writer.WriteStartArray("tags");
-                    var rawTags = gift.tag;
-                    if (rawTags != null)
+                    for (var t = 0; t < tagList.Count; t++)
                     {
-                        for (var t = 0; t < rawTags.Length; t++)
-                        {
-                            var tagVal = rawTags[t];
-                            if (!string.IsNullOrWhiteSpace(tagVal))
-                            {
-                                writer.WriteStringValue(tagVal);
-                            }
-                        }
+                        writer.WriteStringValue(tagList[t]);
                     }
 
                     writer.WriteEndArray();
@@ -267,24 +282,51 @@ internal sealed class StaticDataService
                         continue;
                     }
 
-                    var id = theme.GetId();
-                    var typeName = theme.type ?? theme.Type.ToString();
-                    var isEvent = theme.relatedEventId > 0 ||
-                                  typeName.Contains("EVENT", StringComparison.OrdinalIgnoreCase);
-
+                    var id = 0;
+                    var typeName = string.Empty;
+                    var isEvent = false;
+                    var relatedEventId = 0;
+                    var isUnrecordable = false;
                     var name = string.Empty;
+                    var poolList = new List<int>();
+                    var specPoolList = new List<int>();
                     try
                     {
-                        var textData = theme.GetTextData();
-                        if (textData != null)
+                        id = theme.GetId();
+                        typeName = theme.type ?? theme.Type.ToString();
+                        relatedEventId = theme.relatedEventId;
+                        isEvent = relatedEventId > 0 ||
+                                  typeName.Contains("EVENT", StringComparison.OrdinalIgnoreCase);
+                        isUnrecordable = theme.isUnrecordable;
+                        try
                         {
-                            name = UnityLookup.TryGetMember(textData, "name") as string
-                                   ?? UnityLookup.TryGetMember(textData, "title") as string
-                                   ?? string.Empty;
+                            var textData = theme.GetTextData();
+                            if (textData != null)
+                            {
+                                name = UnityLookup.TryGetMember(textData, "name") as string
+                                       ?? UnityLookup.TryGetMember(textData, "title") as string
+                                       ?? string.Empty;
+                            }
+                        }
+                        catch
+                        {
+                        }
+
+                        var pool = theme.egoGiftPool;
+                        if (pool != null)
+                        {
+                            for (var j = 0; j < pool.Length; j++) poolList.Add(pool[j]);
+                        }
+
+                        var specPool = theme.specificEgoGiftPool;
+                        if (specPool != null)
+                        {
+                            for (var j = 0; j < specPool.Length; j++) specPoolList.Add(specPool[j]);
                         }
                     }
                     catch
                     {
+                        continue;
                     }
 
                     writer.WriteStartObject();
@@ -293,29 +335,21 @@ internal sealed class StaticDataService
                     writer.WriteString("name", name);
                     writer.WriteString("type", typeName);
                     writer.WriteBoolean("isEvent", isEvent);
-                    writer.WriteNumber("relatedEventId", theme.relatedEventId);
-                    writer.WriteBoolean("isUnrecordable", theme.isUnrecordable);
+                    writer.WriteNumber("relatedEventId", relatedEventId);
+                    writer.WriteBoolean("isUnrecordable", isUnrecordable);
 
                     writer.WriteStartArray("egoGiftPool");
-                    var pool = theme.egoGiftPool;
-                    if (pool != null)
+                    for (var j = 0; j < poolList.Count; j++)
                     {
-                        for (var j = 0; j < pool.Length; j++)
-                        {
-                            writer.WriteNumberValue(pool[j]);
-                        }
+                        writer.WriteNumberValue(poolList[j]);
                     }
 
                     writer.WriteEndArray();
 
                     writer.WriteStartArray("specificEgoGiftPool");
-                    var specPool = theme.specificEgoGiftPool;
-                    if (specPool != null)
+                    for (var j = 0; j < specPoolList.Count; j++)
                     {
-                        for (var j = 0; j < specPool.Length; j++)
-                        {
-                            writer.WriteNumberValue(specPool[j]);
-                        }
+                        writer.WriteNumberValue(specPoolList[j]);
                     }
 
                     writer.WriteEndArray();

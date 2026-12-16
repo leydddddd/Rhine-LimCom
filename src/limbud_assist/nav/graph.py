@@ -17,6 +17,8 @@ ACTIVE_RUN_BARRIER_NODES: frozenset[str] = frozenset(
     {
         "Combat",
         "MD_Map",
+        "MD_StageInfo",
+        "MD_DungeonFormation",
         "MD_ThemeSelect",
         "MD_Shop",
         "MD_ChoiceEvent",

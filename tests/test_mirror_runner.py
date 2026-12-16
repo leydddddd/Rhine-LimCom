@@ -490,3 +490,222 @@ def test_runner_contract_with_live_mirror_service_payloads() -> None:
     assert "/Choice/Btn0" in paths
     assert "/Reward/CardSlot0" in paths
     assert "MirrorDungeonShopUIController/btn_leave" in paths
+
+
+def test_live_v2_overlays_coords_coin_event_narration_and_shop_paths() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(mirror=MirrorConfig(difficulty="normal", run_count=1, auto_claim_achievements=False))
+
+    class LiveV2Client:
+        def __init__(self) -> None:
+            self.clicks: list[dict[str, Any]] = []
+            self.advance_calls = 0
+            self.battle_autos: list[tuple[str, bool]] = []
+            self.battle_actions: list[dict[str, Any]] = []
+            self._mirror_seq: list[dict[str, Any]] = [
+                # Suspended run seen from MainUIScene Entrance -> enters then hits MD_ReEntryPopup
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "currentNodeId": 0},
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "currentNodeId": 0},
+                # Inside MirrorDungeonScene: Map with coords -> StageInfo -> DungeonFormation
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 1,
+                    "currentNodeId": 0,
+                    "cost": 100,
+                    "map": {
+                        "nodes": [
+                            {"nodeId": 0, "floor": 1, "sector": 0, "encounter": 0, "nextNodes": [1]},
+                            {
+                                "nodeId": 1,
+                                "floor": 1,
+                                "sector": 1,
+                                "encounter": 3,
+                                "nextNodes": [2],
+                                "buttonPath": "/Canvas/Node_1/btn_node",
+                                "centerX": 512,
+                                "centerY": 384,
+                                "onScreen": True,
+                                "isReachable": True,
+                            },
+                        ]
+                    },
+                },
+                # StageInfo overlay tick
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "currentNodeId": 0},
+                # DungeonFormation overlay tick
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "currentNodeId": 0},
+                # ChoiceEvent narration advance (options=[] & personalities=[])
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 1,
+                    "choiceEvent": {"active": True, "eventId": 9001, "eventType": "COIN_EVENT", "options": [], "personalities": []},
+                },
+                # ChoiceEvent COIN_EVENT portrait selection (picks highest successRate: sinnerId=4 at 0.88)
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 1,
+                    "choiceEvent": {
+                        "active": True,
+                        "eventId": 9001,
+                        "eventType": "COIN_EVENT",
+                        "options": [],
+                        "personalities": [
+                            {"index": 0, "sinnerId": 1, "successRate": 0.45, "cantSelect": False, "buttonPath": "/Choice/P0", "centerX": 200, "centerY": 150},
+                            {"index": 1, "sinnerId": 4, "successRate": 0.88, "cantSelect": False, "buttonPath": "/Choice/P1", "centerX": 400, "centerY": 150},
+                            {"index": 2, "sinnerId": 5, "successRate": 0.99, "cantSelect": True, "buttonPath": "/Choice/P2", "centerX": 600, "centerY": 150},
+                        ],
+                    },
+                },
+                # NetworkErrorPopup tick during run
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "currentNodeId": 1},
+                # EgoGiftInfoPopup tick
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "currentNodeId": 1},
+                # Live BattleRewardPopup & MountingTrial & Shop Leave with live paths
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 1,
+                    "battleRewardPopup": {"active": True, "cards": [{"rewardType": "EGO_GIFT", "buttonPath": "/Reward/Card0"}]},
+                },
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 1,
+                    "egoGiftSelect": {"active": True, "isMountingTrial": True, "items": [{"egoGiftId": 101, "buttonPath": "/Trial/Item0"}]},
+                },
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 1,
+                    "cost": 10,
+                    "shop": {"active": True, "slots": []},
+                },
+                {"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True},
+            ]
+            self._ui_seq: list[dict[str, Any]] = [
+                # Probe at start: on MainUIScene at MirrorDungeonEntrance
+                {
+                    "scene": "MainUIScene",
+                    "nav": {"openPanels": ["MIRRORDUNGEONENTRANCESCROLLUIPANEL"]},
+                    "buttons": [{"path": "MirrorDungeonEntranceScrollUIPanel/button_enter", "interactable": True}],
+                },
+                # _ensure_at_entrance
+                {
+                    "scene": "MainUIScene",
+                    "nav": {"openPanels": ["MIRRORDUNGEONENTRANCESCROLLUIPANEL"]},
+                    "buttons": [{"path": "MirrorDungeonEntranceScrollUIPanel/button_enter", "interactable": True}],
+                },
+                # _resolve_ui_button_path for button_enter
+                {
+                    "scene": "MainUIScene",
+                    "buttons": [{"path": "MirrorDungeonEntranceScrollUIPanel/button_enter", "interactable": True}],
+                },
+                # Overlay check -> MD_ReEntryPopup
+                {
+                    "scene": "MainUIScene",
+                    "buttons": [
+                        {"path": "[Rect]CheckPopup/PanelGroup/PopupBase/Container/[Script]ReEntryPanel/[Button]ConfirmReEnter", "text": "Resume", "interactable": True},
+                        {"path": "[Rect]CheckPopup/PanelGroup/PopupBase/Container/[Script]ReEntryPanel/[Button]StopDungeon", "text": "Give Up", "interactable": True},
+                    ],
+                },
+                # Map tick (no overlay)
+                {"scene": "MirrorDungeonScene", "buttons": []},
+                # StageInfo tick
+                {"scene": "MirrorDungeonScene", "buttons": [{"path": "StageInfoUI/[Button]EnterButton", "text": "To Battle!", "interactable": True}]},
+                # DungeonFormation tick
+                {"scene": "MirrorDungeonScene", "buttons": [{"path": "DungeonFormationUIPanel (Ver 2.0)/[Script]EnterManager/[Button]StartBattle", "text": "To Battle!", "interactable": True}]},
+                # ChoiceEvent narration tick
+                {"scene": "MirrorDungeonScene", "buttons": []},
+                # ChoiceEvent COIN_EVENT tick + JudgeButton resolve
+                {"scene": "MirrorDungeonScene", "buttons": []},
+                {"scene": "MirrorDungeonScene", "buttons": [{"path": "ChoiceEventController/JudgeButton/[Button]ButtonPanel", "text": "Commence", "interactable": True}]},
+                # NetworkErrorPopup tick
+                {"scene": "MirrorDungeonScene", "buttons": [{"path": "[Rect]ErrorUI/[Image]Frame/[Layout]ButtonsLayout/[Button]Retry", "text": "Retry", "interactable": True}]},
+                # EgoGiftInfoPopup tick
+                {"scene": "MirrorDungeonScene", "buttons": [{"path": "EgoGiftInfoPopup/MainPanel/[Button]ThickBlackBase", "text": "", "interactable": True}]},
+                # BattleRewardPopup tick + confirm resolve
+                {"scene": "MirrorDungeonScene", "buttons": []},
+                {"scene": "MirrorDungeonScene", "buttons": [{"path": "MirrorDungeonBattleRewardCardPopup/Button_Confirm", "text": "Confirm", "interactable": True}]},
+                # MountingTrial tick + confirm resolve
+                {"scene": "MirrorDungeonScene", "buttons": []},
+                {"scene": "MirrorDungeonScene", "buttons": [{"path": "SelectEgoGiftWithEnemyBuffPanel/[Button]Confirm", "text": "Confirm", "interactable": True}]},
+                # Shop tick + Leave resolve
+                {"scene": "MirrorDungeonScene", "buttons": []},
+                {"scene": "MirrorDungeonScene", "buttons": [{"path": "MirrorDungeonShopUI_Season5/JudgeButton/[Button]ButtonPanel", "text": "Leave", "interactable": True}]},
+            ]
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok", "components": {"speedHackDetector": {"isCheatDetected": False}}}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_ui(self) -> dict[str, Any]:
+            if len(self._ui_seq) > 1:
+                return dict(self._ui_seq.pop(0))
+            return dict(self._ui_seq[0])
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            if len(self._mirror_seq) > 1:
+                return dict(self._mirror_seq.pop(0))
+            return dict(self._mirror_seq[0])
+
+        def click_button(
+            self,
+            path: str = "",
+            text: str = "",
+            fallback_x: int = 0,
+            fallback_y: int = 0,
+            target_x: int | None = None,
+            target_y: int | None = None,
+        ) -> dict[str, Any]:
+            self.clicks.append(
+                {
+                    "path": path,
+                    "text": text,
+                    "target_x": target_x,
+                    "target_y": target_y,
+                }
+            )
+            return {"ok": True}
+
+        def advance_choice_event(self) -> dict[str, Any]:
+            self.advance_calls += 1
+            return {"ok": True}
+
+    client = LiveV2Client()
+    code = MirrorDungeonRunner(cfg, client, db, AssistLogger(), poll_interval_sec=0.0).run()
+    assert code == 0
+
+    clicked_paths = [c["path"] for c in client.clicks]
+    assert "[Rect]CheckPopup/PanelGroup/PopupBase/Container/[Script]ReEntryPanel/[Button]ConfirmReEnter" in clicked_paths
+    assert not any("StopDungeon" in p for p in clicked_paths)
+    assert "StageInfoUI/[Button]EnterButton" in clicked_paths
+    assert "DungeonFormationUIPanel (Ver 2.0)/[Script]EnterManager/[Button]StartBattle" in clicked_paths
+    assert "[Rect]ErrorUI/[Image]Frame/[Layout]ButtonsLayout/[Button]Retry" in clicked_paths
+    assert "EgoGiftInfoPopup/MainPanel/[Button]ThickBlackBase" in clicked_paths
+    assert "MirrorDungeonBattleRewardCardPopup/Button_Confirm" in clicked_paths
+    assert "SelectEgoGiftWithEnemyBuffPanel/[Button]Confirm" in clicked_paths
+    assert "MirrorDungeonShopUI_Season5/JudgeButton/[Button]ButtonPanel" in clicked_paths
+    assert client.advance_calls == 1
+
+    # Map node click passed live target_x/target_y coordinates
+    node_clicks = [c for c in client.clicks if c["path"] == "/Canvas/Node_1/btn_node"]
+    assert node_clicks == [{"path": "/Canvas/Node_1/btn_node", "text": "Node_1", "target_x": 512, "target_y": 384}]
+
+    # COIN_EVENT picked sinnerId=4 (rate 0.88, skipping cantSelect=True sinnerId=5) and clicked JudgeButton
+    p_clicks = [c for c in client.clicks if c["path"] == "/Choice/P1"]
+    assert p_clicks == [{"path": "/Choice/P1", "text": "Sinner_4", "target_x": 400, "target_y": 150}]
+    assert "ChoiceEventController/JudgeButton/[Button]ButtonPanel" in clicked_paths

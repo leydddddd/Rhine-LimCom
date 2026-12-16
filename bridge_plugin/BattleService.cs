@@ -27,17 +27,21 @@ internal sealed class BattleService
 
                 var phase = sc.Phase;
                 var round = 0;
+                var stageType = sc.StageType.ToString();
+                var stageId = sc.StageModel?.ClassInfo?.id ?? 0;
+                var wave = sc._waveCount;
+                var isEndStage = sc._isEndStageCalled;
                 try { round = sc.GetCurrentRound(); } catch { }
 
                 writer.WriteBoolean("available", true);
                 writer.WriteBoolean("inBattle", true);
                 writer.WriteString("phase", phase.ToString());
                 writer.WriteNumber("phaseId", (int)phase);
-                writer.WriteString("stageType", sc.StageType.ToString());
-                writer.WriteNumber("stageId", sc.StageModel?.ClassInfo?.id ?? 0);
+                writer.WriteString("stageType", stageType);
+                writer.WriteNumber("stageId", stageId);
                 writer.WriteNumber("round", round);
-                writer.WriteNumber("wave", sc._waveCount);
-                writer.WriteBoolean("isEndStage", sc._isEndStageCalled);
+                writer.WriteNumber("wave", wave);
+                writer.WriteBoolean("isEndStage", isEndStage);
 
                 var bom = UnityLookup.FindAny<global::BattleObjectManager>();
                 WriteAllies(writer, bom, round);
@@ -207,24 +211,53 @@ internal sealed class BattleService
                         _ => true,
                     };
 
-                    if (wantDefense && !wasDefense)
+                    var usedEquipDefense = false;
+                    try
                     {
-                        sinAction.EquipDefenseSin();
+                        opCtrl.EquipDefense(wantDefense, sinAction);
+                        usedEquipDefense = sinAction.IsAlreadyEquipedDefense() == wantDefense;
                     }
-                    else if (!wantDefense && wasDefense)
+                    catch
                     {
-                        sinAction.UnEquipDefenseSin(true, false);
+                        usedEquipDefense = false;
+                    }
+
+                    if (!usedEquipDefense)
+                    {
+                        if (wantDefense && !sinAction.IsAlreadyEquipedDefense())
+                        {
+                            sinAction.EquipDefenseSin();
+                        }
+                        else if (!wantDefense && sinAction.IsAlreadyEquipedDefense())
+                        {
+                            sinAction.UnEquipDefenseSin(true, false);
+                        }
                     }
 
                     try
                     {
-                        if (sc.StageType == global::STAGE_BATTLE_TYPE.Abnormality)
+                        var isAb = false;
+                        try { isAb = opCtrl.IsAbnormalityBattle(); } catch { isAb = sc.StageType == global::STAGE_BATTLE_TYPE.Abnormality; }
+
+                        if (isAb)
                         {
                             targetSlot.UpdateStateForAb();
+                            try
+                            {
+                                var activeSinActions = opCtrl.GetActiveSinActionModelList();
+                                if (activeSinActions != null)
+                                {
+                                    opCtrl.UpdateAllSlotForAb(activeSinActions);
+                                }
+                            }
+                            catch
+                            {
+                            }
                         }
                         else
                         {
                             targetSlot.UpdateStateForNormal(false);
+                            try { opCtrl.UpdateAllSlotForNormal(false); } catch { }
                         }
                     }
                     catch
@@ -233,12 +266,21 @@ internal sealed class BattleService
                     }
 
                     var isDefenseNow = sinAction.IsAlreadyEquipedDefense();
+                    var curAction = sinAction.CurrentBattleAction;
+                    var currentSkillId = 0;
+                    var currentActionIsDefense = false;
+                    try { currentSkillId = curAction?.Skill != null ? curAction.Skill.GetID() : 0; } catch { }
+                    try { currentActionIsDefense = curAction != null && curAction.IsDefense(); } catch { }
+
                     writer.WriteBoolean("ok", true);
                     writer.WriteBoolean("supported", true);
+                    writer.WriteBoolean("usedEquipDefense", usedEquipDefense);
                     writer.WriteNumber("sinnerId", sinAction.UnitModel != null ? sinAction.UnitModel.GetCharacterID() : 0);
                     writer.WriteNumber("slotInstanceId", sinAction.InstanceID);
                     writer.WriteBoolean("wasDefense", wasDefense);
                     writer.WriteBoolean("isDefense", isDefenseNow);
+                    writer.WriteNumber("currentSkillId", currentSkillId);
+                    writer.WriteBoolean("currentActionIsDefense", currentActionIsDefense);
                     writer.WriteEndObject();
                     return;
                 }
@@ -323,8 +365,10 @@ internal sealed class BattleService
         catch
         {
         }
-
-        writer.WriteEndArray();
+        finally
+        {
+            writer.WriteEndArray();
+        }
     }
 
     private static void WriteEnemies(Utf8JsonWriter writer, global::BattleObjectManager? bom, int round)
@@ -348,78 +392,78 @@ internal sealed class BattleService
         catch
         {
         }
-
-        writer.WriteEndArray();
+        finally
+        {
+            writer.WriteEndArray();
+        }
     }
 
     private static void WriteUnitBase(Utf8JsonWriter writer, global::BattleUnitModel u, int round, bool isEnemy)
     {
-        writer.WriteStartObject();
-        writer.WriteNumber("instanceId", u.InstanceID);
-
+        var instanceId = 0;
         var unitId = 0;
         var charId = 0;
         var name = string.Empty;
+        var hp = 0;
+        var maxHp = 0;
         var shield = 0;
+        var mp = 0;
         var isDead = false;
         var isBreak = false;
         var hpRatio = 0f;
+
+        try { instanceId = u.InstanceID; } catch { return; }
         try { unitId = u.GetUnitID(); } catch { }
         try { charId = u.GetCharacterID(); } catch { }
         try { name = u.GetName() ?? string.Empty; } catch { }
+        try { hp = u.Hp; } catch { }
+        try { maxHp = u.MaxHp; } catch { }
         try { shield = u.GetShield(); } catch { }
+        try { mp = u.Mp; } catch { }
         try { isDead = u.IsDead(); } catch { }
         try { isBreak = u.IsBreak(); } catch { }
         try { hpRatio = u.GetHpRatio(); } catch { }
 
-        writer.WriteNumber("unitId", unitId);
-        writer.WriteNumber("characterId", charId);
-        writer.WriteNumber("sinnerId", charId);
-        writer.WriteString("name", name);
-        writer.WriteNumber("hp", u.Hp);
-        writer.WriteNumber("maxHp", u.MaxHp);
-        JsonWriterHelpers.WriteFiniteNumber(writer, "hpRatio", hpRatio);
-        writer.WriteNumber("shield", shield);
-        writer.WriteNumber("mp", u.Mp);
-        writer.WriteBoolean("isDead", isDead);
-        writer.WriteBoolean("isBreak", isBreak);
-
+        var isAbno = false;
+        var isPart = false;
+        var parentInstanceId = 0;
+        var isDestroyed = false;
+        var isVanished = false;
+        List<int>? partInstanceIds = null;
         if (isEnemy)
         {
-            var abno = u.TryCast<global::BattleUnitModel_Abnormality>();
-            var part = u.TryCast<global::BattleUnitModel_Abnormality_Part>();
-            writer.WriteBoolean("isAbnormality", abno != null);
-            writer.WriteBoolean("isPart", part != null);
-            if (part != null)
+            try
             {
-                writer.WriteNumber("parentInstanceId", part.Abnormality != null ? part.Abnormality.InstanceID : 0);
-                writer.WriteBoolean("isDestroyed", part._isDestroyed);
-                writer.WriteBoolean("isVanished", part._isVanished);
-            }
-            else
-            {
-                writer.WriteNumber("parentInstanceId", 0);
-                writer.WriteBoolean("isDestroyed", false);
-                writer.WriteBoolean("isVanished", false);
-            }
-
-            writer.WriteStartArray("partInstanceIds");
-            if (abno?.PartList != null)
-            {
-                for (var p = 0; p < abno.PartList.Count; p++)
+                var abno = u.TryCast<global::BattleUnitModel_Abnormality>();
+                var part = u.TryCast<global::BattleUnitModel_Abnormality_Part>();
+                isAbno = abno != null;
+                isPart = part != null;
+                if (part != null)
                 {
-                    var pModel = abno.PartList[p];
-                    if (pModel != null)
+                    try { parentInstanceId = part.Abnormality != null ? part.Abnormality.InstanceID : 0; } catch { }
+                    try { isDestroyed = part._isDestroyed; } catch { }
+                    try { isVanished = part._isVanished; } catch { }
+                }
+
+                if (abno?.PartList != null)
+                {
+                    partInstanceIds = new List<int>(abno.PartList.Count);
+                    for (var p = 0; p < abno.PartList.Count; p++)
                     {
-                        writer.WriteNumberValue(pModel.InstanceID);
+                        var pModel = abno.PartList[p];
+                        if (pModel != null)
+                        {
+                            partInstanceIds.Add(pModel.InstanceID);
+                        }
                     }
                 }
             }
-
-            writer.WriteEndArray();
+            catch
+            {
+            }
         }
 
-        writer.WriteStartArray("buffs");
+        var buffSnapshots = new List<(string Keyword, int Stack, int Turn)>();
         try
         {
             var buffs = u.GetBuffInfos(round);
@@ -429,11 +473,13 @@ internal sealed class BattleService
                 {
                     var info = buffs[b];
                     if (info == null) continue;
-                    writer.WriteStartObject();
-                    writer.WriteString("keyword", info.GetKeyword().ToString());
-                    writer.WriteNumber("stack", info.GetStack());
-                    writer.WriteNumber("turn", info.GetTurn());
-                    writer.WriteEndObject();
+                    try
+                    {
+                        buffSnapshots.Add((info.GetKeyword().ToString(), info.GetStack(), info.GetTurn()));
+                    }
+                    catch
+                    {
+                    }
                 }
             }
         }
@@ -441,9 +487,7 @@ internal sealed class BattleService
         {
         }
 
-        writer.WriteEndArray();
-
-        writer.WriteStartArray("slots");
+        var slotSnapshots = new List<(int SlotIndex, int SlotInstanceId, int SkillId, string SkillName, bool IsDefense, bool IsAlreadyEquippedDefense, int TargetUnitId, int TargetSlotInstanceId)>();
         try
         {
             var sinActions = u.GetSinActionList();
@@ -453,21 +497,26 @@ internal sealed class BattleService
                 {
                     var sa = sinActions[s];
                     if (sa == null) continue;
-                    var action = sa.CurrentBattleAction;
-                    var skill = action?.Skill;
-                    var mainTarget = action?.GetMainTarget();
-                    var mainTargetSlot = action?.GetMainTargetSinAction();
-
-                    writer.WriteStartObject();
-                    writer.WriteNumber("slotIndex", s);
-                    writer.WriteNumber("slotInstanceId", sa.InstanceID);
-                    writer.WriteNumber("skillId", skill != null ? skill.GetID() : 0);
-                    writer.WriteString("skillName", skill != null ? (skill.GetSkillName() ?? string.Empty) : string.Empty);
-                    writer.WriteBoolean("isDefense", action != null && action.IsDefense());
-                    writer.WriteBoolean("isAlreadyEquippedDefense", sa.IsAlreadyEquipedDefense());
-                    writer.WriteNumber("targetUnitId", mainTarget != null ? mainTarget.InstanceID : 0);
-                    writer.WriteNumber("targetSlotInstanceId", mainTargetSlot != null ? mainTargetSlot.InstanceID : 0);
-                    writer.WriteEndObject();
+                    try
+                    {
+                        var slotInstId = sa.InstanceID;
+                        var action = sa.CurrentBattleAction;
+                        var skill = action?.Skill;
+                        var mainTarget = action?.GetMainTarget();
+                        var mainTargetSlot = action?.GetMainTargetSinAction();
+                        slotSnapshots.Add((
+                            s,
+                            slotInstId,
+                            skill != null ? skill.GetID() : 0,
+                            skill != null ? (skill.GetSkillName() ?? string.Empty) : string.Empty,
+                            action != null && action.IsDefense(),
+                            sa.IsAlreadyEquipedDefense(),
+                            mainTarget != null ? mainTarget.InstanceID : 0,
+                            mainTargetSlot != null ? mainTargetSlot.InstanceID : 0));
+                    }
+                    catch
+                    {
+                    }
                 }
             }
         }
@@ -475,13 +524,82 @@ internal sealed class BattleService
         {
         }
 
-        writer.WriteEndArray();
-        writer.WriteEndObject();
+        writer.WriteStartObject();
+        try
+        {
+            writer.WriteNumber("instanceId", instanceId);
+            writer.WriteNumber("unitId", unitId);
+            writer.WriteNumber("characterId", charId);
+            writer.WriteNumber("sinnerId", charId);
+            writer.WriteString("name", name);
+            writer.WriteNumber("hp", hp);
+            writer.WriteNumber("maxHp", maxHp);
+            JsonWriterHelpers.WriteFiniteNumber(writer, "hpRatio", hpRatio);
+            writer.WriteNumber("shield", shield);
+            writer.WriteNumber("mp", mp);
+            writer.WriteBoolean("isDead", isDead);
+            writer.WriteBoolean("isBreak", isBreak);
+
+            if (isEnemy)
+            {
+                writer.WriteBoolean("isAbnormality", isAbno);
+                writer.WriteBoolean("isPart", isPart);
+                writer.WriteNumber("parentInstanceId", parentInstanceId);
+                writer.WriteBoolean("isDestroyed", isDestroyed);
+                writer.WriteBoolean("isVanished", isVanished);
+
+                writer.WriteStartArray("partInstanceIds");
+                if (partInstanceIds != null)
+                {
+                    for (var p = 0; p < partInstanceIds.Count; p++)
+                    {
+                        writer.WriteNumberValue(partInstanceIds[p]);
+                    }
+                }
+
+                writer.WriteEndArray();
+            }
+
+            writer.WriteStartArray("buffs");
+            for (var b = 0; b < buffSnapshots.Count; b++)
+            {
+                var buff = buffSnapshots[b];
+                writer.WriteStartObject();
+                writer.WriteString("keyword", buff.Keyword);
+                writer.WriteNumber("stack", buff.Stack);
+                writer.WriteNumber("turn", buff.Turn);
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
+
+            writer.WriteStartArray("slots");
+            for (var s = 0; s < slotSnapshots.Count; s++)
+            {
+                var slot = slotSnapshots[s];
+                writer.WriteStartObject();
+                writer.WriteNumber("slotIndex", slot.SlotIndex);
+                writer.WriteNumber("slotInstanceId", slot.SlotInstanceId);
+                writer.WriteNumber("skillId", slot.SkillId);
+                writer.WriteString("skillName", slot.SkillName);
+                writer.WriteBoolean("isDefense", slot.IsDefense);
+                writer.WriteBoolean("isAlreadyEquippedDefense", slot.IsAlreadyEquippedDefense);
+                writer.WriteNumber("targetUnitId", slot.TargetUnitId);
+                writer.WriteNumber("targetSlotInstanceId", slot.TargetSlotInstanceId);
+                writer.WriteEndObject();
+            }
+
+            writer.WriteEndArray();
+        }
+        finally
+        {
+            writer.WriteEndObject();
+        }
     }
 
     private static void WriteSinStock(Utf8JsonWriter writer)
     {
-        writer.WriteStartObject("sinStock");
+        var entries = new List<(string Key, int Value)>();
         try
         {
             var sinMgr = global::SinManager._instance;
@@ -490,7 +608,7 @@ internal sealed class BattleService
             {
                 foreach (var kv in dict)
                 {
-                    writer.WriteNumber(kv.Key.ToString(), kv.Value);
+                    entries.Add((kv.Key.ToString(), kv.Value));
                 }
             }
         }
@@ -498,7 +616,18 @@ internal sealed class BattleService
         {
         }
 
-        writer.WriteEndObject();
+        writer.WriteStartObject("sinStock");
+        try
+        {
+            for (var i = 0; i < entries.Count; i++)
+            {
+                writer.WriteNumber(entries[i].Key, entries[i].Value);
+            }
+        }
+        finally
+        {
+            writer.WriteEndObject();
+        }
     }
 
     private static void WriteClashesAndOperation(Utf8JsonWriter writer, NewOperationController? opCtrl)
@@ -520,37 +649,58 @@ internal sealed class BattleService
                     }
 
                     var sa = opSlot.SinAction;
-                    var unit = sa.UnitModel;
+                    var slotInstanceId = 0;
                     var sinnerId = 0;
                     var unitInstanceId = 0;
-                    if (unit != null)
+                    var isDefense = false;
+                    var isAlreadyEquippedDefense = false;
+                    var isDuel = false;
+                    var targetUnitId = 0;
+                    var winrateText = string.Empty;
+                    var normalizedSection = string.Empty;
+                    var isFatal = false;
+
+                    try
                     {
-                        try { sinnerId = unit.GetCharacterID(); } catch { }
-                        unitInstanceId = unit.InstanceID;
+                        slotInstanceId = sa.InstanceID;
+                        var unit = sa.UnitModel;
+                        if (unit != null)
+                        {
+                            try { sinnerId = unit.GetCharacterID(); } catch { }
+                            unitInstanceId = unit.InstanceID;
+                        }
+
+                        var action = sa.CurrentBattleAction;
+                        isDefense = action != null && action.IsDefense();
+                        isAlreadyEquippedDefense = sa.IsAlreadyEquipedDefense();
+                        isDuel = action != null && action._isOneOnOneDuelState;
+                        var oppAction = action?._oneOnOneDuelOpponentAction;
+                        var oppUnit = oppAction?.Model ?? action?.GetMainTarget();
+                        targetUnitId = oppUnit != null ? oppUnit.InstanceID : 0;
+
+                        winrateText = ExtractWinrateText(opSlot);
+                        normalizedSection = NormalizeWinrateSection(winrateText);
+                        isFatal = string.Equals(normalizedSection, "IMPOSSIBLE", StringComparison.OrdinalIgnoreCase)
+                                  || string.Equals(normalizedSection, "VERY_DISADVANTAGE", StringComparison.OrdinalIgnoreCase);
+                    }
+                    catch
+                    {
+                        continue;
                     }
 
                     slotCountPerSinner.TryGetValue(sinnerId, out var perSinnerIdx);
                     slotCountPerSinner[sinnerId] = perSinnerIdx + 1;
 
-                    var action = sa.CurrentBattleAction;
-                    var winrateText = ExtractWinrateText(opSlot);
-                    var normalizedSection = NormalizeWinrateSection(winrateText);
-                    var isFatal = string.Equals(normalizedSection, "IMPOSSIBLE", StringComparison.OrdinalIgnoreCase)
-                                  || string.Equals(normalizedSection, "VERY_DISADVANTAGE", StringComparison.OrdinalIgnoreCase);
-
-                    var oppAction = action?._oneOnOneDuelOpponentAction;
-                    var oppUnit = oppAction?.Model ?? action?.GetMainTarget();
-
                     writer.WriteStartObject();
                     writer.WriteNumber("globalSlotIndex", i);
                     writer.WriteNumber("slotIndex", perSinnerIdx);
-                    writer.WriteNumber("slotInstanceId", sa.InstanceID);
+                    writer.WriteNumber("slotInstanceId", slotInstanceId);
                     writer.WriteNumber("sinnerId", sinnerId);
                     writer.WriteNumber("unitInstanceId", unitInstanceId);
-                    writer.WriteBoolean("isDefense", action != null && action.IsDefense());
-                    writer.WriteBoolean("isAlreadyEquippedDefense", sa.IsAlreadyEquipedDefense());
-                    writer.WriteBoolean("isDuel", action != null && action._isOneOnOneDuelState);
-                    writer.WriteNumber("targetUnitId", oppUnit != null ? oppUnit.InstanceID : 0);
+                    writer.WriteBoolean("isDefense", isDefense);
+                    writer.WriteBoolean("isAlreadyEquippedDefense", isAlreadyEquippedDefense);
+                    writer.WriteBoolean("isDuel", isDuel);
+                    writer.WriteNumber("targetUnitId", targetUnitId);
                     writer.WriteString("winrateText", winrateText);
                     writer.WriteString("winrate", normalizedSection);
                     writer.WriteString("winrateSection", normalizedSection);
@@ -562,20 +712,37 @@ internal sealed class BattleService
         catch
         {
         }
-
-        writer.WriteEndArray();
+        finally
+        {
+            writer.WriteEndArray();
+        }
 
         writer.WriteStartObject("operation");
         try
         {
             if (UnityLookup.IsUnityAlive(opCtrl))
             {
+                var isSelectedAll = false;
+                var isSelectedEmpty = true;
+                var winRateToggleOn = false;
+                var damageToggleOn = false;
+                try { isSelectedAll = opCtrl!.IsSelectedAll(); } catch { }
+                try { isSelectedEmpty = opCtrl!.IsSelectedEmpty(); } catch { }
+                try
+                {
+                    var autoMgr = opCtrl!.AutoSelectManager;
+                    winRateToggleOn = UnityLookup.IsUnityAlive(autoMgr) && autoMgr!.ToggleIsOn(true);
+                    damageToggleOn = UnityLookup.IsUnityAlive(autoMgr) && autoMgr!.ToggleIsOn(false);
+                }
+                catch
+                {
+                }
+
                 writer.WriteBoolean("available", true);
-                writer.WriteBoolean("isSelectedAll", opCtrl!.IsSelectedAll());
-                writer.WriteBoolean("isSelectedEmpty", opCtrl.IsSelectedEmpty());
-                var autoMgr = opCtrl.AutoSelectManager;
-                writer.WriteBoolean("winRateToggleOn", UnityLookup.IsUnityAlive(autoMgr) && autoMgr!.ToggleIsOn(true));
-                writer.WriteBoolean("damageToggleOn", UnityLookup.IsUnityAlive(autoMgr) && autoMgr!.ToggleIsOn(false));
+                writer.WriteBoolean("isSelectedAll", isSelectedAll);
+                writer.WriteBoolean("isSelectedEmpty", isSelectedEmpty);
+                writer.WriteBoolean("winRateToggleOn", winRateToggleOn);
+                writer.WriteBoolean("damageToggleOn", damageToggleOn);
             }
             else
             {
@@ -591,8 +758,10 @@ internal sealed class BattleService
             writer.WriteBoolean("available", false);
             writer.WriteString("error", ex.Message);
         }
-
-        writer.WriteEndObject();
+        finally
+        {
+            writer.WriteEndObject();
+        }
     }
 
     private static string ExtractWinrateText(NewOperationSinActionSlot opSlot)

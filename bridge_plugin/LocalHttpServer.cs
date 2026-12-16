@@ -183,6 +183,9 @@ internal sealed class LocalHttpServer
                 case "/mirror/select_theme":
                     await HandleMirrorSelectThemeAsync(context, method).ConfigureAwait(false);
                     return;
+                case "/mirror/advance_event":
+                    await HandleMirrorAdvanceEventAsync(context, method).ConfigureAwait(false);
+                    return;
                 case "/battle/state":
                     await HandleSimpleGetAsync(context, method, "/battle/state", _battleService.CaptureBattleStateJson).ConfigureAwait(false);
                     return;
@@ -406,6 +409,31 @@ internal sealed class LocalHttpServer
         var (ok, payload) = await TryDispatchAsync(
             context.Response,
             () => _mirrorService.SelectThemeJson(req)).ConfigureAwait(false);
+        if (ok && payload != null)
+        {
+            await WriteJsonAsync(context.Response, 200, payload).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleMirrorAdvanceEventAsync(HttpListenerContext context, string method)
+    {
+        if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+        {
+            await WriteJsonAsync(context.Response, 405, SerializeSimpleStatus("method_not_allowed", "Only POST is supported on /mirror/advance_event.")).ConfigureAwait(false);
+            return;
+        }
+
+        var (tooLarge, _) = await ReadBoundedBodyAsync(context.Request, _shutdownCt).ConfigureAwait(false);
+        if (tooLarge)
+        {
+            context.Response.KeepAlive = false;
+            await WriteJsonAsync(context.Response, 400, SerializeSimpleStatus("bad_request", $"Request body exceeds {MaxRequestBodyBytes}-byte limit.")).ConfigureAwait(false);
+            return;
+        }
+
+        var (ok, payload) = await TryDispatchAsync(
+            context.Response,
+            _mirrorService.AdvanceChoiceEventJson).ConfigureAwait(false);
         if (ok && payload != null)
         {
             await WriteJsonAsync(context.Response, 200, payload).ConfigureAwait(false);

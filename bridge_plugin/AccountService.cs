@@ -165,14 +165,26 @@ internal sealed class AccountService
                 for (var i = 0; i < rawList.Count; i++)
                 {
                     var item = rawList[i];
-                    if (item == null || item.Num <= 0)
+                    var itemId = 0;
+                    var itemNum = 0;
+                    try
+                    {
+                        itemId = item.ID;
+                        itemNum = item.Num;
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    if (itemNum <= 0)
                     {
                         continue;
                     }
 
                     writer.WriteStartObject();
-                    writer.WriteNumber("id", item.ID);
-                    writer.WriteNumber("num", item.Num);
+                    writer.WriteNumber("id", itemId);
+                    writer.WriteNumber("num", itemNum);
                     writer.WriteEndObject();
                 }
             }
@@ -435,17 +447,37 @@ internal sealed class AccountService
                         continue;
                     }
 
-                    writer.WriteStartObject();
-                    writer.WriteNumber("id", p.ID);
-                    var classInfo = p.ClassInfo;
-                    writer.WriteNumber("characterId", classInfo != null ? classInfo.CharacterId : 0);
+                    var pId = 0;
+                    var charId = 0;
                     var name = string.Empty;
-                    try { name = p.GetPersonalityName() ?? string.Empty; } catch { }
+                    var level = 0;
+                    var gacksung = 0;
+                    var rank = 0;
+                    var orderId = 0;
+                    try
+                    {
+                        pId = p.ID;
+                        var classInfo = p.ClassInfo;
+                        charId = classInfo != null ? classInfo.CharacterId : 0;
+                        rank = classInfo != null ? classInfo.Rank : 0;
+                        try { name = p.GetPersonalityName() ?? string.Empty; } catch { }
+                        level = p.Level;
+                        gacksung = p.Gacksung;
+                        orderId = p.OrderId;
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    writer.WriteStartObject();
+                    writer.WriteNumber("id", pId);
+                    writer.WriteNumber("characterId", charId);
                     writer.WriteString("name", name);
-                    writer.WriteNumber("level", p.Level);
-                    writer.WriteNumber("gacksung", p.Gacksung);
-                    writer.WriteNumber("rank", classInfo != null ? classInfo.Rank : 0);
-                    writer.WriteNumber("orderId", p.OrderId);
+                    writer.WriteNumber("level", level);
+                    writer.WriteNumber("gacksung", gacksung);
+                    writer.WriteNumber("rank", rank);
+                    writer.WriteNumber("orderId", orderId);
                     writer.WriteEndObject();
                 }
             }
@@ -476,15 +508,31 @@ internal sealed class AccountService
                         continue;
                     }
 
-                    writer.WriteStartObject();
-                    writer.WriteNumber("id", ego.ID);
-                    var classInfo = ego.ClassInfo;
-                    writer.WriteNumber("characterId", classInfo != null ? classInfo.CharacterId : 0);
+                    var egoId = 0;
+                    var charId = 0;
                     var name = string.Empty;
-                    try { name = classInfo?.GetEgoName() ?? string.Empty; } catch { }
+                    var egoType = string.Empty;
+                    var gacksung = 0;
+                    try
+                    {
+                        egoId = ego.ID;
+                        var classInfo = ego.ClassInfo;
+                        charId = classInfo != null ? classInfo.CharacterId : 0;
+                        try { name = classInfo?.GetEgoName() ?? string.Empty; } catch { }
+                        egoType = ego.GetEgoType().ToString();
+                        gacksung = ego.Gacksung;
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    writer.WriteStartObject();
+                    writer.WriteNumber("id", egoId);
+                    writer.WriteNumber("characterId", charId);
                     writer.WriteString("name", name);
-                    writer.WriteString("egoType", ego.GetEgoType().ToString());
-                    writer.WriteNumber("gacksung", ego.Gacksung);
+                    writer.WriteString("egoType", egoType);
+                    writer.WriteNumber("gacksung", gacksung);
                     writer.WriteEndObject();
                 }
             }
@@ -536,51 +584,88 @@ internal sealed class AccountService
                         continue;
                     }
 
+                    var formationId = 0;
+                    try { formationId = formation.FormationId; } catch { continue; }
+
                     writer.WriteStartObject();
-                    writer.WriteNumber("formationId", formation.FormationId);
-                    writer.WriteBoolean("isCurrent", formation.FormationId == currentFormationId);
-
-                    writer.WriteStartArray("units");
-                    var details = formation.GetFormationDetailInfos();
-                    if (details != null)
+                    try
                     {
-                        for (var j = 0; j < details.Count; j++)
+                        writer.WriteNumber("formationId", formationId);
+                        writer.WriteBoolean("isCurrent", formationId == currentFormationId);
+
+                        writer.WriteStartArray("units");
+                        try
                         {
-                            var unit = details[j];
-                            if (unit == null)
+                            var details = formation.GetFormationDetailInfos();
+                            if (details != null)
                             {
-                                continue;
-                            }
-
-                            writer.WriteStartObject();
-                            writer.WriteNumber("characterId", unit.CharacterId);
-                            writer.WriteNumber("sinnerId", unit.CharacterId);
-                            writer.WriteNumber("personalityId", unit.PersonalityId);
-                            writer.WriteBoolean("isParticipated", unit.IsParticipated);
-                            writer.WriteNumber("participateOrder", unit.ParticipateOrder);
-                            writer.WriteNumber("skinId", unit.SkinId);
-
-                            writer.WriteStartArray("egos");
-                            var egos = unit.GetEgosByList();
-                            if (egos != null)
-                            {
-                                for (var k = 0; k < egos.Count; k++)
+                                for (var j = 0; j < details.Count; j++)
                                 {
-                                    var egoId = egos[k];
-                                    if (egoId > 0)
+                                    var unit = details[j];
+                                    if (unit == null)
                                     {
-                                        writer.WriteNumberValue(egoId);
+                                        continue;
                                     }
+
+                                    var uCharId = 0;
+                                    var uPersId = 0;
+                                    var uPart = false;
+                                    var uOrder = 0;
+                                    var uSkin = 0;
+                                    var egoIds = new List<int>();
+                                    try
+                                    {
+                                        uCharId = unit.CharacterId;
+                                        uPersId = unit.PersonalityId;
+                                        uPart = unit.IsParticipated;
+                                        uOrder = unit.ParticipateOrder;
+                                        uSkin = unit.SkinId;
+                                        var egos = unit.GetEgosByList();
+                                        if (egos != null)
+                                        {
+                                            for (var k = 0; k < egos.Count; k++)
+                                            {
+                                                var egoId = egos[k];
+                                                if (egoId > 0)
+                                                {
+                                                    egoIds.Add(egoId);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    catch
+                                    {
+                                        continue;
+                                    }
+
+                                    writer.WriteStartObject();
+                                    writer.WriteNumber("characterId", uCharId);
+                                    writer.WriteNumber("sinnerId", uCharId);
+                                    writer.WriteNumber("personalityId", uPersId);
+                                    writer.WriteBoolean("isParticipated", uPart);
+                                    writer.WriteNumber("participateOrder", uOrder);
+                                    writer.WriteNumber("skinId", uSkin);
+
+                                    writer.WriteStartArray("egos");
+                                    for (var k = 0; k < egoIds.Count; k++)
+                                    {
+                                        writer.WriteNumberValue(egoIds[k]);
+                                    }
+
+                                    writer.WriteEndArray();
+                                    writer.WriteEndObject();
                                 }
                             }
-
+                        }
+                        finally
+                        {
                             writer.WriteEndArray();
-                            writer.WriteEndObject();
                         }
                     }
-
-                    writer.WriteEndArray();
-                    writer.WriteEndObject();
+                    finally
+                    {
+                        writer.WriteEndObject();
+                    }
                 }
             }
         }

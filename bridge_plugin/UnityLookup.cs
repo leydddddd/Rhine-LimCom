@@ -135,6 +135,74 @@ internal static class UnityLookup
         return true;
     }
 
+    public static int GetCanvasSortingOrder(Transform? transform)
+    {
+        if (!IsUnityAlive(transform))
+        {
+            return 0;
+        }
+
+        try
+        {
+            var canvas = transform!.GetComponentInParent<Canvas>();
+            return IsUnityAlive(canvas) ? canvas!.sortingOrder : 0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    public static (int CenterX, int CenterY, int Width, int Height) GetScreenBounds(Transform? transform)
+    {
+        if (!IsUnityAlive(transform))
+        {
+            return (0, 0, 0, 0);
+        }
+
+        try
+        {
+            var rect = transform!.TryCast<RectTransform>();
+            if (!IsUnityAlive(rect))
+            {
+                return (0, 0, 0, 0);
+            }
+
+            var canvas = transform.GetComponentInParent<Canvas>();
+            Camera? cam = null;
+            if (IsUnityAlive(canvas) && canvas!.renderMode != RenderMode.ScreenSpaceOverlay)
+            {
+                cam = canvas.worldCamera;
+            }
+
+            var corners = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3>(4);
+            rect!.GetWorldCorners(corners);
+            var minX = float.MaxValue;
+            var minY = float.MaxValue;
+            var maxX = float.MinValue;
+            var maxY = float.MinValue;
+
+            for (var i = 0; i < 4; i++)
+            {
+                var sp = RectTransformUtility.WorldToScreenPoint(cam, corners[i]);
+                if (sp.x < minX) minX = sp.x;
+                if (sp.y < minY) minY = sp.y;
+                if (sp.x > maxX) maxX = sp.x;
+                if (sp.y > maxY) maxY = sp.y;
+            }
+
+            var cx = (int)MathF.Round((minX + maxX) * 0.5f);
+            var cy = (int)MathF.Round((minY + maxY) * 0.5f);
+            var w = Math.Max(0, (int)MathF.Round(maxX - minX));
+            var h = Math.Max(0, (int)MathF.Round(maxY - minY));
+            return (cx, cy, w, h);
+        }
+        catch
+        {
+            return (0, 0, 0, 0);
+        }
+    }
+
     public static object? TryGetMember(object? target, string name)
     {
         if (target == null)

@@ -8,6 +8,8 @@ using Dungeon.Mirror;
 using Dungeon.Mirror.Map.UI;
 using Dungeon.Shop;
 using MainUI;
+using UnityEngine;
+using UnityEngine.EventSystems;
 
 namespace LimbudBridge;
 
@@ -54,6 +56,198 @@ internal sealed class MirrorService
         }, initialCapacity: 256, indented: false);
     }
 
+    public byte[] AdvanceChoiceEventJson()
+    {
+        return JsonWriterHelpers.BuildJson(writer =>
+        {
+            writer.WriteStartObject();
+            try
+            {
+                var controller = UnityLookup.FindAny<ChoiceEventController>();
+                var active = UnityLookup.IsUnityAlive(controller) &&
+                             controller!.IsActivated &&
+                             UnityLookup.IsUnityAlive(controller.gameObject) &&
+                             controller.gameObject.activeInHierarchy;
+                if (!active)
+                {
+                    writer.WriteBoolean("ok", false);
+                    writer.WriteString("sceneState", "NONE");
+                    writer.WriteString("method", string.Empty);
+                    writer.WriteString("reason", "ChoiceEventController is not active");
+                    writer.WriteEndObject();
+                    return;
+                }
+
+                var sceneState = string.Empty;
+                try { sceneState = controller!._currentSceneType.ToString(); } catch { }
+
+                var invoked = false;
+                var method = string.Empty;
+
+                // 1. Check active ChoiceScrollViewBox instances under ChoiceEventController.
+                try
+                {
+                    var scrollBoxes = controller!.GetComponentsInChildren<global::ChoiceScrollViewBox>(false);
+                    if (scrollBoxes != null)
+                    {
+                        for (var i = 0; i < scrollBoxes.Length; i++)
+                        {
+                            var box = scrollBoxes[i];
+                            if (!UnityLookup.IsUnityAlive(box) || !box!.gameObject.activeInHierarchy)
+                            {
+                                continue;
+                            }
+
+                            var blocked = false;
+                            try { blocked = box.IsInputBlocked(); } catch { }
+                            if (blocked)
+                            {
+                                continue;
+                            }
+
+                            if (UnityLookup.IsUnityAlive(box.btn_storySkip) &&
+                                box.btn_storySkip.gameObject.activeInHierarchy &&
+                                box.btn_storySkip.IsAvailable())
+                            {
+                                box.btn_storySkip.OnClickIfAvailable(false);
+                                invoked = true;
+                                method = "ChoiceScrollViewBox.btn_storySkip";
+                            }
+                            else if (UnityLookup.IsUnityAlive(box.btn_storySkipSide) &&
+                                     box.btn_storySkipSide.gameObject.activeInHierarchy &&
+                                     box.btn_storySkipSide.IsAvailable())
+                            {
+                                box.btn_storySkipSide.OnClickIfAvailable(false);
+                                invoked = true;
+                                method = "ChoiceScrollViewBox.btn_storySkipSide";
+                            }
+
+                            try
+                            {
+                                box.OnNextDescription();
+                                if (!invoked)
+                                {
+                                    invoked = true;
+                                    method = "ChoiceScrollViewBox.OnNextDescription";
+                                }
+                            }
+                            catch
+                            {
+                            }
+
+                            var progressBtn = box.GetChoiceEventProgressButton();
+                            if (InvokeProgressButton(progressBtn))
+                            {
+                                invoked = true;
+                                method = string.IsNullOrEmpty(method)
+                                    ? "ChoiceScrollViewBox.progressButton"
+                                    : method + "+progressButton";
+                                break;
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                }
+
+                // 2. Fallback to ChoiceSectionUI skip button or ResultSectionUI progress button / trigger.
+                if (!invoked && UnityLookup.IsUnityAlive(controller!._choiceSectionUI))
+                {
+                    var skipBtn = controller._choiceSectionUI!.btn_skip;
+                    if (UnityLookup.IsUnityAlive(skipBtn) &&
+                        skipBtn.gameObject.activeInHierarchy &&
+                        skipBtn.IsAvailable())
+                    {
+                        skipBtn.OnClickIfAvailable(false);
+                        invoked = true;
+                        method = "ChoiceSectionUI.btn_skip";
+                    }
+                }
+
+                if (!invoked && UnityLookup.IsUnityAlive(controller!._resultSectionUI))
+                {
+                    var resProgress = controller!._resultSectionUI!.GetChoiceEventProgressButton();
+                    if (InvokeProgressButton(resProgress))
+                    {
+                        invoked = true;
+                        method = "ResultSectionUI.progressButton";
+                    }
+                    else if (UnityLookup.IsUnityAlive(controller._resultSectionUI.trigger_nextEvent) &&
+                             controller._resultSectionUI.trigger_nextEvent.gameObject.activeInHierarchy &&
+                             UnityLookup.IsUnityAlive(EventSystem.current))
+                    {
+                        var triggerGo = controller._resultSectionUI.trigger_nextEvent.gameObject;
+                        var ped = new PointerEventData(EventSystem.current!)
+                        {
+                            button = PointerEventData.InputButton.Left,
+                            clickCount = 1,
+                        };
+                        ExecuteEvents.ExecuteHierarchy(triggerGo, ped, ExecuteEvents.pointerEnterHandler);
+                        ExecuteEvents.ExecuteHierarchy(triggerGo, ped, ExecuteEvents.pointerDownHandler);
+                        ExecuteEvents.ExecuteHierarchy(triggerGo, ped, ExecuteEvents.pointerUpHandler);
+                        var clicked = ExecuteEvents.ExecuteHierarchy(triggerGo, ped, ExecuteEvents.pointerClickHandler);
+                        ExecuteEvents.ExecuteHierarchy(triggerGo, ped, ExecuteEvents.pointerExitHandler);
+                        if (UnityLookup.IsUnityAlive(clicked))
+                        {
+                            invoked = true;
+                            method = "ResultSectionUI.trigger_nextEvent";
+                        }
+                    }
+                }
+
+                // 3. Final fallback: ChoiceEventController.btn_choiceEventController directly.
+                if (!invoked && InvokeProgressButton(controller!.btn_choiceEventController))
+                {
+                    invoked = true;
+                    method = "ChoiceEventController.btn_choiceEventController";
+                }
+
+                writer.WriteBoolean("ok", invoked);
+                writer.WriteString("sceneState", sceneState);
+                writer.WriteString("method", method);
+                writer.WriteString("reason", invoked ? string.Empty : "No active ChoiceEvent narration progress button available");
+            }
+            catch (Exception ex)
+            {
+                writer.WriteBoolean("ok", false);
+                writer.WriteString("sceneState", "NONE");
+                writer.WriteString("method", string.Empty);
+                writer.WriteString("reason", ex.Message);
+            }
+
+            writer.WriteEndObject();
+        }, initialCapacity: 256, indented: false);
+    }
+
+    private static bool InvokeProgressButton(global::UIButton? btn)
+    {
+        if (!UnityLookup.IsUnityAlive(btn))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (btn!.IsAvailable())
+            {
+                btn.OnClickIfAvailable(false);
+                return true;
+            }
+
+            if (btn._onClick != null)
+            {
+                btn._onClick.Invoke();
+                return true;
+            }
+        }
+        catch
+        {
+        }
+
+        return false;
+    }
+
     public byte[] CaptureMirrorStateJson()
     {
         return JsonWriterHelpers.BuildJson(writer =>
@@ -73,6 +267,10 @@ internal sealed class MirrorService
                 var mountingTrialPanel = UnityLookup.FindAny<SelectEgoGiftWithEnemyBuffPanel>();
                 var achPopup = UnityLookup.FindAny<MirrordungeonAchievementUIPopup>();
                 var entrancePanel = UnityLookup.FindAny<MirrorDungeonEntranceScrollUIPanel>();
+                var obsToggle = UnityLookup.FindAny<global::ObservationEgoGiftEnableToggle>();
+                var obsToggleActive = UnityLookup.IsUnityAlive(obsToggle) &&
+                                      UnityLookup.IsUnityAlive(obsToggle!.gameObject) &&
+                                      obsToggle.gameObject.activeInHierarchy;
 
                 var hasSave = saveData != null && saveData.isInitialized;
                 var hasAnyUi = UnityLookup.IsUnityAlive(mdManager)
@@ -83,7 +281,8 @@ internal sealed class MirrorService
                                || UnityLookup.IsUnityAlive(egoGiftPanel)
                                || UnityLookup.IsUnityAlive(mountingTrialPanel)
                                || UnityLookup.IsUnityAlive(achPopup)
-                               || UnityLookup.IsUnityAlive(entrancePanel);
+                               || UnityLookup.IsUnityAlive(entrancePanel)
+                               || obsToggleActive;
 
                 if (!hasSave && !hasAnyUi)
                 {
@@ -91,6 +290,8 @@ internal sealed class MirrorService
                     writer.WriteBoolean("isRunning", false);
                     writer.WriteString("processType", "None");
                     writer.WriteNumber("processTypeId", 0);
+                    writer.WriteBoolean("giftSearchEnabled", false);
+                    writer.WriteBoolean("hasEnoughStarlightForSearch", false);
                     writer.WriteEndObject();
                     return;
                 }
@@ -98,6 +299,17 @@ internal sealed class MirrorService
                 writer.WriteBoolean("available", true);
                 var isRunning = hasSave && saveData!.DungeonId > 0 && !saveData.IsEndDungeon;
                 writer.WriteBoolean("isRunning", isRunning);
+
+                var giftSearchEnabled = false;
+                var hasEnoughStarlightForSearch = false;
+                if (obsToggleActive)
+                {
+                    try { giftSearchEnabled = obsToggle!._isEnableEgoGiftDetectToggle; } catch { }
+                    try { hasEnoughStarlightForSearch = obsToggle!._hasEnoughStarlight; } catch { }
+                }
+
+                writer.WriteBoolean("giftSearchEnabled", giftSearchEnabled);
+                writer.WriteBoolean("hasEnoughStarlightForSearch", hasEnoughStarlightForSearch);
 
                 var processType = global::MIRROR_DUNGEON_PROCESS_TYPES.None;
                 if (hasSave)
@@ -213,37 +425,45 @@ internal sealed class MirrorService
     private static void WriteOwnedGifts(Utf8JsonWriter writer, global::UserMirrorDungeonSaveData saveData)
     {
         var gifts = saveData.currentInfo?.GetEgoGifts();
-
-        writer.WriteStartArray("ownedGiftIds");
-        if (gifts != null)
-        {
-            for (var i = 0; i < gifts.Count; i++)
-            {
-                var g = gifts[i];
-                if (g != null)
-                {
-                    writer.WriteNumberValue(g.GetId());
-                }
-            }
-        }
-
-        writer.WriteEndArray();
-
-        writer.WriteStartArray("egoGifts");
+        var giftIds = new List<int>();
+        var giftEntries = new List<(int Id, int UpgradeLevel, int StackNumber, int UsedNumber, int AcquiredOrder)>();
         if (gifts != null)
         {
             for (var i = 0; i < gifts.Count; i++)
             {
                 var g = gifts[i];
                 if (g == null) continue;
-                writer.WriteStartObject();
-                writer.WriteNumber("id", g.GetId());
-                writer.WriteNumber("upgradeLevel", g.upgradeLevel);
-                writer.WriteNumber("stackNumber", g.stackNumber);
-                writer.WriteNumber("usedNumber", g.usedNumber);
-                writer.WriteNumber("acquiredOrder", g.AcquiredOrder);
-                writer.WriteEndObject();
+                try
+                {
+                    var gid = g.GetId();
+                    giftIds.Add(gid);
+                    giftEntries.Add((gid, g.upgradeLevel, g.stackNumber, g.usedNumber, g.AcquiredOrder));
+                }
+                catch
+                {
+                }
             }
+        }
+
+        writer.WriteStartArray("ownedGiftIds");
+        for (var i = 0; i < giftIds.Count; i++)
+        {
+            writer.WriteNumberValue(giftIds[i]);
+        }
+
+        writer.WriteEndArray();
+
+        writer.WriteStartArray("egoGifts");
+        for (var i = 0; i < giftEntries.Count; i++)
+        {
+            var g = giftEntries[i];
+            writer.WriteStartObject();
+            writer.WriteNumber("id", g.Id);
+            writer.WriteNumber("upgradeLevel", g.UpgradeLevel);
+            writer.WriteNumber("stackNumber", g.StackNumber);
+            writer.WriteNumber("usedNumber", g.UsedNumber);
+            writer.WriteNumber("acquiredOrder", g.AcquiredOrder);
+            writer.WriteEndObject();
         }
 
         writer.WriteEndArray();
@@ -266,6 +486,7 @@ internal sealed class MirrorService
                     var name = string.Empty;
                     var hp = 0;
                     var maxHp = 0;
+                    var mp = 0;
                     var isDead = false;
                     var hpRatio = 1.0f;
                     var level = 0;
@@ -275,6 +496,7 @@ internal sealed class MirrorService
                     try { name = u.GetPersonalityName() ?? string.Empty; } catch { }
                     try { hp = u.GetHp(); } catch { }
                     try { maxHp = u.GetMaxHp(); } catch { }
+                    try { mp = u.CurrentMp; } catch { }
                     try { isDead = !u.IsAlive(); } catch { }
                     try { hpRatio = u.GetHpRatio(); } catch { }
                     try { level = u.GetLevel(); } catch { }
@@ -288,7 +510,7 @@ internal sealed class MirrorService
                     writer.WriteNumber("hp", hp);
                     writer.WriteNumber("maxHp", maxHp);
                     JsonWriterHelpers.WriteFiniteNumber(writer, "hpRatio", hpRatio);
-                    writer.WriteNumber("mp", u.CurrentMp);
+                    writer.WriteNumber("mp", mp);
                     writer.WriteBoolean("isDead", isDead);
                     writer.WriteNumber("level", level);
                     writer.WriteNumber("syncLevel", syncLevel);
@@ -299,8 +521,10 @@ internal sealed class MirrorService
         catch
         {
         }
-
-        writer.WriteEndArray();
+        finally
+        {
+            writer.WriteEndArray();
+        }
     }
 
     private static void WriteMapGraph(
@@ -314,6 +538,26 @@ internal sealed class MirrorService
         {
             var nodeDict = UnityLookup.IsUnityAlive(mdManager) ? mdManager!._nodeDictionary : null;
             var nodes = saveData.dungeonMap?.nodes;
+            var currentNodeId = saveData.currentInfo?.CurrentNode != null
+                ? saveData.currentInfo.CurrentNode.nodeid
+                : -1;
+            var reachableFromCurrent = new HashSet<int>();
+            if (nodes != null && currentNodeId >= 0)
+            {
+                for (var i = 0; i < nodes.Count; i++)
+                {
+                    var n = nodes[i];
+                    if (n != null && n.nodeId == currentNodeId && n.nextNodes != null)
+                    {
+                        for (var j = 0; j < n.nextNodes.Count; j++)
+                        {
+                            reachableFromCurrent.Add(n.nextNodes[j]);
+                        }
+                        break;
+                    }
+                }
+            }
+
             if (nodes != null)
             {
                 for (var i = 0; i < nodes.Count; i++)
@@ -321,48 +565,118 @@ internal sealed class MirrorService
                     var node = nodes[i];
                     if (node == null) continue;
 
-                    var encounterEnum = ENCOUNTER.START;
-                    try { encounterEnum = node.GetEncounterType(); } catch { }
-
-                    var hasEgoGiftIcon = false;
-                    var buttonPath = string.Empty;
-                    if (nodeDict != null && nodeDict.ContainsKey(node.nodeId))
+                    int nodeId;
+                    int floorNum;
+                    int sectorNum;
+                    int encounterNum;
+                    string encounterName;
+                    int encounterId;
+                    int roomIndex;
+                    var nextNodeIds = new List<int>();
+                    try
                     {
-                        var nodeUi = nodeDict[node.nodeId];
-                        if (UnityLookup.IsUnityAlive(nodeUi))
+                        nodeId = node.nodeId;
+                        floorNum = node.floorNumber;
+                        sectorNum = node.sectorNumber;
+                        encounterNum = node.encounter;
+                        var encounterEnum = ENCOUNTER.START;
+                        try { encounterEnum = node.GetEncounterType(); } catch { }
+                        encounterName = encounterEnum.ToString();
+                        encounterId = node.encounterId;
+                        roomIndex = node.RoomIndex;
+                        var next = node.nextNodes;
+                        if (next != null)
                         {
-                            if (UnityLookup.IsUnityAlive(nodeUi!._egoGiftIcon) &&
-                                UnityLookup.IsUnityAlive(nodeUi._egoGiftIcon.gameObject))
+                            for (var j = 0; j < next.Count; j++)
                             {
-                                hasEgoGiftIcon = nodeUi._egoGiftIcon.gameObject.activeInHierarchy;
-                            }
-
-                            if (UnityLookup.IsUnityAlive(nodeUi.btn_node))
-                            {
-                                buttonPath = UnityLookup.GetHierarchyPath(nodeUi.btn_node.transform);
+                                nextNodeIds.Add(next[j]);
                             }
                         }
                     }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    var hasEgoGiftIcon = false;
+                    var buttonPath = string.Empty;
+                    var cx = 0;
+                    var cy = 0;
+                    var width = 0;
+                    var height = 0;
+                    var onScreen = false;
+                    var isNextable = false;
+                    var btnAvailable = false;
+
+                    try
+                    {
+                        if (nodeDict != null && nodeDict.ContainsKey(nodeId))
+                        {
+                            var nodeUi = nodeDict[nodeId];
+                            if (UnityLookup.IsUnityAlive(nodeUi))
+                            {
+                                if (UnityLookup.IsUnityAlive(nodeUi!._egoGiftIcon) &&
+                                    UnityLookup.IsUnityAlive(nodeUi._egoGiftIcon.gameObject))
+                                {
+                                    hasEgoGiftIcon = nodeUi._egoGiftIcon.gameObject.activeInHierarchy;
+                                }
+
+                                if (UnityLookup.IsUnityAlive(nodeUi.btn_node))
+                                {
+                                    buttonPath = UnityLookup.GetHierarchyPath(nodeUi.btn_node.transform);
+                                    try
+                                    {
+                                        btnAvailable = nodeUi.btn_node.gameObject.activeInHierarchy &&
+                                                       nodeUi.btn_node.interactable &&
+                                                       nodeUi.btn_node.IsAvailable();
+                                    }
+                                    catch
+                                    {
+                                    }
+                                }
+
+                                try { isNextable = nodeUi.GetData()?.IsNextable() ?? false; } catch { }
+
+                                var boundsTransform = UnityLookup.IsUnityAlive(nodeUi.btn_node)
+                                    ? nodeUi.btn_node.transform
+                                    : nodeUi.transform;
+                                (cx, cy, width, height) = UnityLookup.GetScreenBounds(boundsTransform);
+                                onScreen = width > 0 && height > 0 &&
+                                           cx >= 0 && cx <= Screen.width &&
+                                           cy >= 0 && cy <= Screen.height;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+
+                    var isReachable = nodeId != currentNodeId &&
+                                      (reachableFromCurrent.Contains(nodeId) ||
+                                       isNextable ||
+                                       (reachableFromCurrent.Count == 0 && btnAvailable));
 
                     writer.WriteStartObject();
-                    writer.WriteNumber("nodeId", node.nodeId);
-                    writer.WriteNumber("floor", node.floorNumber);
-                    writer.WriteNumber("sector", node.sectorNumber);
-                    writer.WriteNumber("encounter", node.encounter);
-                    writer.WriteString("encounterName", encounterEnum.ToString());
-                    writer.WriteNumber("encounterId", node.encounterId);
-                    writer.WriteNumber("roomIndex", node.RoomIndex);
+                    writer.WriteNumber("nodeId", nodeId);
+                    writer.WriteNumber("floor", floorNum);
+                    writer.WriteNumber("sector", sectorNum);
+                    writer.WriteNumber("encounter", encounterNum);
+                    writer.WriteString("encounterName", encounterName);
+                    writer.WriteNumber("encounterId", encounterId);
+                    writer.WriteNumber("roomIndex", roomIndex);
                     writer.WriteBoolean("hasEgoGiftIcon", hasEgoGiftIcon);
                     writer.WriteString("buttonPath", buttonPath);
+                    writer.WriteNumber("centerX", cx);
+                    writer.WriteNumber("centerY", cy);
+                    writer.WriteNumber("width", width);
+                    writer.WriteNumber("height", height);
+                    writer.WriteBoolean("onScreen", onScreen);
+                    writer.WriteBoolean("isReachable", isReachable);
 
                     writer.WriteStartArray("nextNodes");
-                    var next = node.nextNodes;
-                    if (next != null)
+                    for (var j = 0; j < nextNodeIds.Count; j++)
                     {
-                        for (var j = 0; j < next.Count; j++)
-                        {
-                            writer.WriteNumberValue(next[j]);
-                        }
+                        writer.WriteNumberValue(nextNodeIds[j]);
                     }
 
                     writer.WriteEndArray();
@@ -373,9 +687,11 @@ internal sealed class MirrorService
         catch
         {
         }
-
-        writer.WriteEndArray();
-        writer.WriteEndObject();
+        finally
+        {
+            writer.WriteEndArray();
+            writer.WriteEndObject();
+        }
     }
 
     private static void WriteRemainRewardEvents(Utf8JsonWriter writer, global::UserMirrorDungeonSaveData saveData)
@@ -390,43 +706,54 @@ internal sealed class MirrorService
                 {
                     var ev = events[i];
                     if (ev == null) continue;
-                    writer.WriteStartObject();
-                    writer.WriteString("rewardType", ev.RewardType.ToString());
-                    writer.WriteString("rewardTypeRaw", ev.rewardType ?? string.Empty);
-                    writer.WriteNumber("selectNumber", ev.selectNumber);
-                    writer.WriteNumber("showNumber", ev.showNumber);
 
-                    writer.WriteStartArray("pool");
-                    if (ev.pool != null)
+                    string rewardType;
+                    string rewardTypeRaw;
+                    int selectNumber;
+                    int showNumber;
+                    var pool1 = new List<int>();
+                    var pool2 = new List<int>();
+                    var pool3 = new List<int>();
+                    try
                     {
-                        for (var j = 0; j < ev.pool.Count; j++)
+                        rewardType = ev.RewardType.ToString();
+                        rewardTypeRaw = ev.rewardType ?? string.Empty;
+                        selectNumber = ev.selectNumber;
+                        showNumber = ev.showNumber;
+                        if (ev.pool != null)
                         {
-                            writer.WriteNumberValue(ev.pool[j]);
+                            for (var j = 0; j < ev.pool.Count; j++) pool1.Add(ev.pool[j]);
+                        }
+                        if (ev.pool_v2 != null)
+                        {
+                            for (var j = 0; j < ev.pool_v2.Count; j++) pool2.Add(ev.pool_v2[j]);
+                        }
+                        if (ev.pool_v3 != null)
+                        {
+                            for (var j = 0; j < ev.pool_v3.Count; j++) pool3.Add(ev.pool_v3[j]);
                         }
                     }
+                    catch
+                    {
+                        continue;
+                    }
 
+                    writer.WriteStartObject();
+                    writer.WriteString("rewardType", rewardType);
+                    writer.WriteString("rewardTypeRaw", rewardTypeRaw);
+                    writer.WriteNumber("selectNumber", selectNumber);
+                    writer.WriteNumber("showNumber", showNumber);
+
+                    writer.WriteStartArray("pool");
+                    for (var j = 0; j < pool1.Count; j++) writer.WriteNumberValue(pool1[j]);
                     writer.WriteEndArray();
 
                     writer.WriteStartArray("poolV2");
-                    if (ev.pool_v2 != null)
-                    {
-                        for (var j = 0; j < ev.pool_v2.Count; j++)
-                        {
-                            writer.WriteNumberValue(ev.pool_v2[j]);
-                        }
-                    }
-
+                    for (var j = 0; j < pool2.Count; j++) writer.WriteNumberValue(pool2[j]);
                     writer.WriteEndArray();
 
                     writer.WriteStartArray("poolV3");
-                    if (ev.pool_v3 != null)
-                    {
-                        for (var j = 0; j < ev.pool_v3.Count; j++)
-                        {
-                            writer.WriteNumberValue(ev.pool_v3[j]);
-                        }
-                    }
-
+                    for (var j = 0; j < pool3.Count; j++) writer.WriteNumberValue(pool3[j]);
                     writer.WriteEndArray();
                     writer.WriteEndObject();
                 }
@@ -435,8 +762,10 @@ internal sealed class MirrorService
         catch
         {
         }
-
-        writer.WriteEndArray();
+        finally
+        {
+            writer.WriteEndArray();
+        }
     }
 
     private static int ParseRefreshCountText(string? rawText)
@@ -552,83 +881,95 @@ internal sealed class MirrorService
                     : string.Empty);
 
             writer.WriteStartArray("candidates");
-            if (selectData != null)
+            try
             {
-                var candidates = selectData.GetThemeCandidates();
-                if (candidates != null)
+                if (selectData != null)
                 {
-                    var count = candidates.Count;
-                    for (var i = 0; i < count; i++)
+                    var candidates = selectData.GetThemeCandidates();
+                    if (candidates != null)
                     {
-                        var fmt = candidates[i];
-                        if (fmt == null) continue;
-
-                        var themeId = 0;
-                        var difficultyStr = string.Empty;
-                        try { themeId = fmt.GetThemeId(); } catch { }
-                        try { difficultyStr = fmt.GetDifficulty().ToString(); } catch { }
                         var floorIndex = saveData?.currentInfo?.CurrentNode?.CurrentFloor ?? 0;
-
-                        writer.WriteStartObject();
-                        writer.WriteNumber("index", i);
-                        writer.WriteNumber("poolIdx", fmt.idx);
-                        writer.WriteNumber("themeId", themeId);
-                        writer.WriteNumber("tid", themeId);
-                        writer.WriteNumber("themeFloorId", fmt.tfid);
-                        writer.WriteNumber("floorIndex", floorIndex);
-                        writer.WriteString("difficulty", difficultyStr);
-
-                        var isEvent = false;
-                        try
+                        var count = candidates.Count;
+                        for (var i = 0; i < count; i++)
                         {
-                            var td = global::StaticDataManager._instance?.GetMirrorDungeonThemeFloorStaticDataList()?.GetData(themeId);
-                            if (td != null)
+                            var fmt = candidates[i];
+                            if (fmt == null) continue;
+
+                            var themeId = 0;
+                            var difficultyStr = string.Empty;
+                            int poolIdx;
+                            int tfid;
+                            var egsList = new List<int>();
+                            var upegsList = new List<int>();
+                            var isEvent = false;
+                            try
                             {
-                                isEvent = td.relatedEventId > 0 ||
-                                          (td.type ?? string.Empty).Contains("EVENT", StringComparison.OrdinalIgnoreCase);
+                                try { themeId = fmt.GetThemeId(); } catch { }
+                                try { difficultyStr = fmt.GetDifficulty().ToString(); } catch { }
+                                poolIdx = fmt.idx;
+                                tfid = fmt.tfid;
+                                if (fmt.egs != null)
+                                {
+                                    for (var j = 0; j < fmt.egs.Length; j++) egsList.Add(fmt.egs[j]);
+                                }
+                                if (fmt.upegs != null)
+                                {
+                                    for (var j = 0; j < fmt.upegs.Length; j++) upegsList.Add(fmt.upegs[j]);
+                                }
+                                try
+                                {
+                                    var td = global::StaticDataManager._instance?.GetMirrorDungeonThemeFloorStaticDataList()?.GetData(themeId);
+                                    if (td != null)
+                                    {
+                                        isEvent = td.relatedEventId > 0 ||
+                                                  (td.type ?? string.Empty).Contains("EVENT", StringComparison.OrdinalIgnoreCase);
+                                    }
+                                }
+                                catch
+                                {
+                                }
                             }
-                        }
-                        catch
-                        {
-                        }
-
-                        writer.WriteBoolean("isEvent", isEvent);
-
-                        writer.WriteStartArray("egs");
-                        if (fmt.egs != null)
-                        {
-                            for (var j = 0; j < fmt.egs.Length; j++)
+                            catch
                             {
-                                writer.WriteNumberValue(fmt.egs[j]);
+                                continue;
                             }
+
+                            writer.WriteStartObject();
+                            writer.WriteNumber("index", i);
+                            writer.WriteNumber("poolIdx", poolIdx);
+                            writer.WriteNumber("themeId", themeId);
+                            writer.WriteNumber("tid", themeId);
+                            writer.WriteNumber("themeFloorId", tfid);
+                            writer.WriteNumber("floorIndex", floorIndex);
+                            writer.WriteString("difficulty", difficultyStr);
+                            writer.WriteBoolean("isEvent", isEvent);
+
+                            writer.WriteStartArray("egs");
+                            for (var j = 0; j < egsList.Count; j++) writer.WriteNumberValue(egsList[j]);
+                            writer.WriteEndArray();
+
+                            writer.WriteStartArray("upegs");
+                            for (var j = 0; j < upegsList.Count; j++) writer.WriteNumberValue(upegsList[j]);
+                            writer.WriteEndArray();
+                            writer.WriteEndObject();
                         }
-
-                        writer.WriteEndArray();
-
-                        writer.WriteStartArray("upegs");
-                        if (fmt.upegs != null)
-                        {
-                            for (var j = 0; j < fmt.upegs.Length; j++)
-                            {
-                                writer.WriteNumberValue(fmt.upegs[j]);
-                            }
-                        }
-
-                        writer.WriteEndArray();
-                        writer.WriteEndObject();
                     }
                 }
             }
-
-            writer.WriteEndArray();
+            finally
+            {
+                writer.WriteEndArray();
+            }
         }
         catch (Exception ex)
         {
             writer.WriteBoolean("active", false);
             writer.WriteString("error", ex.Message);
         }
-
-        writer.WriteEndObject();
+        finally
+        {
+            writer.WriteEndObject();
+        }
     }
 
     private static void WriteShopState(
@@ -662,43 +1003,63 @@ internal sealed class MirrorService
                 writer.WriteNumber("freeKeywordRefreshes", shopData.FreeKeywordRefreshCount);
 
                 writer.WriteStartArray("slots");
-                var slots = shopData.GetShopProductSlotFormats();
-                if (slots != null)
+                try
                 {
-                    for (var i = 0; i < slots.Count; i++)
+                    var slots = shopData.GetShopProductSlotFormats();
+                    if (slots != null)
                     {
-                        var slot = slots[i];
-                        if (slot == null) continue;
-
-                        var price = 0;
-                        if (string.Equals(slot.t, "eg", StringComparison.OrdinalIgnoreCase))
+                        for (var i = 0; i < slots.Count; i++)
                         {
+                            var slot = slots[i];
+                            if (slot == null) continue;
+
+                            string slotType;
+                            int slotId;
+                            int slotState;
+                            bool isSoldOut;
+                            var price = 0;
                             try
                             {
-                                var giftStatic = global::StaticDataManager._instance?.GetMirrorEgoGift(slot.id);
-                                if (giftStatic != null)
+                                slotType = slot.t ?? string.Empty;
+                                slotId = slot.id;
+                                slotState = slot.s;
+                                isSoldOut = slot.IsSoldOut;
+                                if (string.Equals(slotType, "eg", StringComparison.OrdinalIgnoreCase))
                                 {
-                                    price = giftStatic.Price;
+                                    try
+                                    {
+                                        var giftStatic = global::StaticDataManager._instance?.GetMirrorEgoGift(slotId);
+                                        if (giftStatic != null)
+                                        {
+                                            price = giftStatic.Price;
+                                        }
+                                    }
+                                    catch
+                                    {
+                                    }
                                 }
                             }
                             catch
                             {
+                                continue;
                             }
-                        }
 
-                        writer.WriteStartObject();
-                        writer.WriteNumber("index", i);
-                        writer.WriteString("type", slot.t ?? string.Empty);
-                        writer.WriteNumber("id", slot.id);
-                        writer.WriteNumber("giftId", slot.id);
-                        writer.WriteNumber("state", slot.s);
-                        writer.WriteBoolean("isSoldOut", slot.IsSoldOut);
-                        writer.WriteNumber("price", price);
-                        writer.WriteEndObject();
+                            writer.WriteStartObject();
+                            writer.WriteNumber("index", i);
+                            writer.WriteString("type", slotType);
+                            writer.WriteNumber("id", slotId);
+                            writer.WriteNumber("giftId", slotId);
+                            writer.WriteNumber("state", slotState);
+                            writer.WriteBoolean("isSoldOut", isSoldOut);
+                            writer.WriteNumber("price", price);
+                            writer.WriteEndObject();
+                        }
                     }
                 }
-
-                writer.WriteEndArray();
+                finally
+                {
+                    writer.WriteEndArray();
+                }
             }
             else
             {
@@ -714,8 +1075,10 @@ internal sealed class MirrorService
             writer.WriteBoolean("active", false);
             writer.WriteString("error", ex.Message);
         }
-
-        writer.WriteEndObject();
+        finally
+        {
+            writer.WriteEndObject();
+        }
     }
 
     private static void WriteChoiceEventState(Utf8JsonWriter writer, ChoiceEventController? controller)
@@ -733,50 +1096,138 @@ internal sealed class MirrorService
                 writer.WriteNumber("eventId", 0);
                 writer.WriteStartArray("options");
                 writer.WriteEndArray();
-                writer.WriteEndObject();
+                writer.WriteStartArray("personalities");
+                writer.WriteEndArray();
                 return;
             }
 
             var eventId = 0;
             try { eventId = controller!.GetCurrentEventID(); } catch { }
+            var eventType = string.Empty;
+            var sceneState = string.Empty;
+            try { eventType = controller!._currentEventType.ToString(); } catch { }
+            try { sceneState = controller!._currentSceneType.ToString(); } catch { }
             writer.WriteNumber("eventId", eventId);
-            writer.WriteString("eventType", controller!._currentEventType.ToString());
-            writer.WriteString("sceneState", controller._currentSceneType.ToString());
+            writer.WriteString("eventType", eventType);
+            writer.WriteString("sceneState", sceneState);
 
             writer.WriteStartArray("options");
-            var btnMgr = controller._choiceSectionUI?._actionChoiceButtonManager;
-            var buttons = UnityLookup.IsUnityAlive(btnMgr) ? btnMgr!._actionButtons : null;
-            if (buttons != null)
+            try
             {
-                for (var i = 0; i < buttons.Length; i++)
+                var btnMgr = controller!._choiceSectionUI?._actionChoiceButtonManager;
+                var buttons = UnityLookup.IsUnityAlive(btnMgr) ? btnMgr!._actionButtons : null;
+                if (buttons != null)
                 {
-                    var btn = buttons[i];
-                    if (!UnityLookup.IsUnityAlive(btn) || !btn!.gameObject.activeInHierarchy)
+                    for (var i = 0; i < buttons.Length; i++)
                     {
-                        continue;
+                        var btn = buttons[i];
+                        if (!UnityLookup.IsUnityAlive(btn) || !btn!.gameObject.activeInHierarchy)
+                        {
+                            continue;
+                        }
+
+                        var content = string.Empty;
+                        var interactable = false;
+                        var btnPath = string.Empty;
+                        try
+                        {
+                            try { content = btn.GetButtonContent() ?? string.Empty; } catch { }
+                            try { interactable = btn.IsAvailable(); } catch { }
+                            btnPath = UnityLookup.GetHierarchyPath(btn.transform);
+                        }
+                        catch
+                        {
+                            continue;
+                        }
+
+                        writer.WriteStartObject();
+                        writer.WriteNumber("index", i);
+                        writer.WriteString("text", content);
+                        writer.WriteBoolean("interactable", interactable);
+                        writer.WriteString("buttonPath", btnPath);
+                        writer.WriteEndObject();
                     }
-
-                    var content = string.Empty;
-                    try { content = btn.GetButtonContent() ?? string.Empty; } catch { }
-
-                    writer.WriteStartObject();
-                    writer.WriteNumber("index", i);
-                    writer.WriteString("text", content);
-                    writer.WriteBoolean("interactable", btn.IsAvailable());
-                    writer.WriteString("buttonPath", UnityLookup.GetHierarchyPath(btn.transform));
-                    writer.WriteEndObject();
                 }
             }
+            finally
+            {
+                writer.WriteEndArray();
+            }
 
-            writer.WriteEndArray();
+            writer.WriteStartArray("personalities");
+            try
+            {
+                var pMgr = UnityLookup.IsUnityAlive(controller._personalityChoiceButtonManager)
+                    ? controller._personalityChoiceButtonManager
+                    : controller._choiceSectionUI?.PersonalityChoiceButtonManager;
+                var pButtons = UnityLookup.IsUnityAlive(pMgr) ? pMgr!._personalityChoiceButtons : null;
+                if (pButtons != null)
+                {
+                    for (var i = 0; i < pButtons.Count; i++)
+                    {
+                        var pBtn = pButtons[i];
+                        if (!UnityLookup.IsUnityAlive(pBtn) || !pBtn!.gameObject.activeInHierarchy)
+                        {
+                            continue;
+                        }
+
+                        var sinnerId = 0;
+                        var successRate = 0f;
+                        var isSelected = false;
+                        var cantSelect = false;
+                        var btnPath = string.Empty;
+                        var cx = 0;
+                        var cy = 0;
+                        try
+                        {
+                            var unit = pBtn.UnitModel;
+                            if (unit != null)
+                            {
+                                try { sinnerId = unit.GetCharacterID(); } catch { }
+                            }
+
+                            try { successRate = pBtn.SuccessRate; } catch { }
+                            try { isSelected = pBtn.IsSelected(); } catch { }
+                            try { cantSelect = pBtn.CantSelectButton(); } catch { }
+
+                            var targetTransform = UnityLookup.IsUnityAlive(pBtn._trigger)
+                                ? pBtn._trigger.transform
+                                : pBtn.transform;
+                            btnPath = UnityLookup.GetHierarchyPath(targetTransform);
+                            (cx, cy, _, _) = UnityLookup.GetScreenBounds(targetTransform);
+                        }
+                        catch
+                        {
+                            continue;
+                        }
+
+                        writer.WriteStartObject();
+                        writer.WriteNumber("index", i);
+                        writer.WriteNumber("sinnerId", sinnerId);
+                        JsonWriterHelpers.WriteFiniteNumber(writer, "successRate", successRate);
+                        writer.WriteBoolean("isSelected", isSelected);
+                        writer.WriteBoolean("cantSelect", cantSelect);
+                        writer.WriteString("buttonPath", btnPath);
+                        writer.WriteNumber("centerX", cx);
+                        writer.WriteNumber("centerY", cy);
+                        writer.WriteEndObject();
+                    }
+                }
+            }
+            finally
+            {
+                writer.WriteEndArray();
+            }
         }
         catch (Exception ex)
         {
             writer.WriteBoolean("active", false);
             writer.WriteString("error", ex.Message);
         }
-
-        writer.WriteEndObject();
+        finally
+        {
+            writer.WriteEndObject();
+        }
     }
 
     private static void WriteBattleRewardPopup(Utf8JsonWriter writer, global::MirrorDungeonBattleRewardPopup? popup)
@@ -792,51 +1243,83 @@ internal sealed class MirrorService
             writer.WriteNumber("maxSelectableCount", active ? popup!._maxSelectableCount : 0);
 
             writer.WriteStartArray("cards");
-            if (active && popup!._cardUIList != null)
+            try
             {
-                var cards = popup._cardUIList;
-                var models = popup._rewardDataModelList;
-                for (var i = 0; i < cards.Count; i++)
+                if (active && popup!._cardUIList != null)
                 {
-                    var card = cards[i];
-                    if (!UnityLookup.IsUnityAlive(card) || !card!.gameObject.activeInHierarchy)
+                    var cards = popup._cardUIList;
+                    var models = popup._rewardDataModelList;
+                    for (var i = 0; i < cards.Count; i++)
                     {
-                        continue;
-                    }
+                        var card = cards[i];
+                        if (!UnityLookup.IsUnityAlive(card) || !card!.gameObject.activeInHierarchy)
+                        {
+                            continue;
+                        }
 
-                    var rewardType = string.Empty;
-                    var level = 0;
-                    var desc = UnityLookup.IsUnityAlive(card.tmp_rewardContent) ? (card.tmp_rewardContent.text ?? string.Empty) : string.Empty;
-                    if (models != null && i < models.Count && models[i] != null)
-                    {
-                        rewardType = UnityLookup.TryGetMember(models[i], "rewardType")?.ToString() ?? string.Empty;
-                        var lvlObj = UnityLookup.TryGetMember(models[i], "level");
-                        if (lvlObj is int l) level = l;
-                    }
+                        if (models != null && (i >= models.Count || models[i] == null))
+                        {
+                            continue;
+                        }
 
-                    writer.WriteStartObject();
-                    writer.WriteNumber("index", i);
-                    writer.WriteString("rewardType", rewardType);
-                    writer.WriteNumber("level", level);
-                    writer.WriteString("desc", desc);
-                    writer.WriteString(
-                        "buttonPath",
-                        UnityLookup.IsUnityAlive(card.btn_slot)
-                            ? UnityLookup.GetHierarchyPath(card.btn_slot.transform)
-                            : UnityLookup.GetHierarchyPath(card.transform));
-                    writer.WriteEndObject();
+                        if (!UnityLookup.IsVisibleInCanvasGroups(card.transform))
+                        {
+                            continue;
+                        }
+
+                        if (UnityLookup.IsUnityAlive(card.btn_slot) &&
+                            (!card.btn_slot.gameObject.activeInHierarchy || !card.btn_slot.IsAvailable()))
+                        {
+                            continue;
+                        }
+
+                        var rewardType = string.Empty;
+                        var level = 0;
+                        var desc = string.Empty;
+                        var btnPath = string.Empty;
+                        try
+                        {
+                            desc = UnityLookup.IsUnityAlive(card.tmp_rewardContent) ? (card.tmp_rewardContent.text ?? string.Empty) : string.Empty;
+                            if (models != null && i < models.Count && models[i] != null)
+                            {
+                                rewardType = UnityLookup.TryGetMember(models[i], "rewardType")?.ToString() ?? string.Empty;
+                                var lvlObj = UnityLookup.TryGetMember(models[i], "level");
+                                if (lvlObj is int l) level = l;
+                            }
+
+                            btnPath = UnityLookup.IsUnityAlive(card.btn_slot)
+                                ? UnityLookup.GetHierarchyPath(card.btn_slot.transform)
+                                : UnityLookup.GetHierarchyPath(card.transform);
+                        }
+                        catch
+                        {
+                            continue;
+                        }
+
+                        writer.WriteStartObject();
+                        writer.WriteNumber("index", i);
+                        writer.WriteString("rewardType", rewardType);
+                        writer.WriteNumber("level", level);
+                        writer.WriteString("desc", desc);
+                        writer.WriteString("buttonPath", btnPath);
+                        writer.WriteEndObject();
+                    }
                 }
             }
-
-            writer.WriteEndArray();
+            finally
+            {
+                writer.WriteEndArray();
+            }
         }
         catch (Exception ex)
         {
             writer.WriteBoolean("active", false);
             writer.WriteString("error", ex.Message);
         }
-
-        writer.WriteEndObject();
+        finally
+        {
+            writer.WriteEndObject();
+        }
     }
 
     private static void WriteEgoGiftSelection(
@@ -860,41 +1343,70 @@ internal sealed class MirrorService
             writer.WriteBoolean("isMountingTrial", isMounting);
 
             writer.WriteStartArray("items");
-            if (isMounting && mountingPanel!._itemList != null)
+            try
             {
-                var items = mountingPanel._itemList;
-                for (var i = 0; i < items.Count; i++)
+                if (isMounting && mountingPanel!._itemList != null)
                 {
-                    var item = items[i];
-                    if (!UnityLookup.IsUnityAlive(item) || !item!.gameObject.activeInHierarchy) continue;
+                    var items = mountingPanel._itemList;
+                    for (var i = 0; i < items.Count; i++)
+                    {
+                        var item = items[i];
+                        if (!UnityLookup.IsUnityAlive(item) || !item!.gameObject.activeInHierarchy) continue;
 
-                    var data = item._data;
-                    writer.WriteStartObject();
-                    writer.WriteNumber("index", data != null ? data.Index : i);
-                    writer.WriteNumber("egoGiftId", data != null ? data.EgoGiftId : item.EgoGiftId);
-                    writer.WriteNumber("enemyBuffId", data != null ? data.EnemyBuffId : 0);
-                    writer.WriteNumber("additionalLevel", data != null ? data.AdditionalLevel : 0);
-                    writer.WriteBoolean("isOwned", data != null && data._isOwned);
-                    writer.WriteString("enemyBuffName", UnityLookup.IsUnityAlive(item.tmp_enemyBuffName) ? (item.tmp_enemyBuffName.text ?? string.Empty) : string.Empty);
-                    writer.WriteString("enemyBuffDesc", UnityLookup.IsUnityAlive(item.tmp_enemyBuffDesc) ? (item.tmp_enemyBuffDesc.text ?? string.Empty) : string.Empty);
-                    writer.WriteString(
-                        "buttonPath",
-                        UnityLookup.IsUnityAlive(item.btn_main)
-                            ? UnityLookup.GetHierarchyPath(item.btn_main.transform)
-                            : UnityLookup.GetHierarchyPath(item.transform));
-                    writer.WriteEndObject();
+                        int indexVal;
+                        int egoGiftId;
+                        int enemyBuffId;
+                        int additionalLevel;
+                        bool isOwned;
+                        string buffName;
+                        string buffDesc;
+                        string btnPath;
+                        try
+                        {
+                            var data = item._data;
+                            indexVal = data != null ? data.Index : i;
+                            egoGiftId = data != null ? data.EgoGiftId : item.EgoGiftId;
+                            enemyBuffId = data != null ? data.EnemyBuffId : 0;
+                            additionalLevel = data != null ? data.AdditionalLevel : 0;
+                            isOwned = data != null && data._isOwned;
+                            buffName = UnityLookup.IsUnityAlive(item.tmp_enemyBuffName) ? (item.tmp_enemyBuffName.text ?? string.Empty) : string.Empty;
+                            buffDesc = UnityLookup.IsUnityAlive(item.tmp_enemyBuffDesc) ? (item.tmp_enemyBuffDesc.text ?? string.Empty) : string.Empty;
+                            btnPath = UnityLookup.IsUnityAlive(item.btn_main)
+                                ? UnityLookup.GetHierarchyPath(item.btn_main.transform)
+                                : UnityLookup.GetHierarchyPath(item.transform);
+                        }
+                        catch
+                        {
+                            continue;
+                        }
+
+                        writer.WriteStartObject();
+                        writer.WriteNumber("index", indexVal);
+                        writer.WriteNumber("egoGiftId", egoGiftId);
+                        writer.WriteNumber("enemyBuffId", enemyBuffId);
+                        writer.WriteNumber("additionalLevel", additionalLevel);
+                        writer.WriteBoolean("isOwned", isOwned);
+                        writer.WriteString("enemyBuffName", buffName);
+                        writer.WriteString("enemyBuffDesc", buffDesc);
+                        writer.WriteString("buttonPath", btnPath);
+                        writer.WriteEndObject();
+                    }
                 }
             }
-
-            writer.WriteEndArray();
+            finally
+            {
+                writer.WriteEndArray();
+            }
         }
         catch (Exception ex)
         {
             writer.WriteBoolean("active", false);
             writer.WriteString("error", ex.Message);
         }
-
-        writer.WriteEndObject();
+        finally
+        {
+            writer.WriteEndObject();
+        }
     }
 
     private static void WriteAchievementStatus(

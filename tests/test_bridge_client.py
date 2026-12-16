@@ -361,6 +361,9 @@ def test_bridge_busy_503_get_retries_and_select_mirror_theme() -> None:
             if self.path == "/mirror/select_theme":
                 self._send(200, {"ok": True, "index": body["index"], "themeId": body["themeId"]})
                 return
+            if self.path == "/mirror/advance_event":
+                self._send(200, {"ok": True, "sceneState": "MirrorDungeon", "method": "ChoiceEventController"})
+                return
             self._send(200, {"ok": True})
 
     server = _ReusableThreadingHTTPServer(("127.0.0.1", 0), BusyHandler)
@@ -392,6 +395,12 @@ def test_bridge_busy_503_get_retries_and_select_mirror_theme() -> None:
         assert res_theme == {"ok": True, "index": 2, "themeId": 502}
         dry_theme = dry.select_mirror_theme(1, 501)
         assert dry_theme["ok"] is True and dry_theme["dry_run"] is True
+
+        # POST /mirror/advance_event works on Direct and logs on DryRun
+        res_adv = client.advance_choice_event()
+        assert res_adv["ok"] is True and res_adv["sceneState"] == "MirrorDungeon"
+        dry_adv = dry.advance_choice_event()
+        assert dry_adv["ok"] is True and dry_adv["dry_run"] is True
     finally:
         dry.close()
         server.shutdown()

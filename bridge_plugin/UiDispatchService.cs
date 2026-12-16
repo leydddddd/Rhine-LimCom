@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json;
+using ChoiceEvent;
 using MainUI;
 using TMPro;
 using UnityEngine;
@@ -254,7 +255,9 @@ internal sealed class UiDispatchService
             global::UIButton? uiButton = null,
             Button? unityButton = null,
             Toggle? unityToggle = null,
-            global::VirtualToggle? virtualToggle = null)
+            global::VirtualToggle? virtualToggle = null,
+            string? slotTypeOverride = null,
+            string? textOverride = null)
         {
             if (!UnityLookup.IsUnityAlive(component) || !UnityLookup.IsUnityAlive(component.gameObject))
             {
@@ -273,29 +276,44 @@ internal sealed class UiDispatchService
                 return;
             }
 
-            var slotType = string.Empty;
-            try
+            var slotType = slotTypeOverride ?? string.Empty;
+            if (string.IsNullOrEmpty(slotType))
             {
-                slotType = component.GetIl2CppType().Name ?? kind;
-            }
-            catch
-            {
-                slotType = kind;
+                try
+                {
+                    slotType = component.GetIl2CppType().Name ?? kind;
+                }
+                catch
+                {
+                    slotType = kind;
+                }
             }
 
             var path = UnityLookup.GetHierarchyPath(transform);
             var name = go.name ?? string.Empty;
-            var text = ExtractButtonText(transform);
-            var (cx, cy, width, height) = GetScreenBounds(transform);
-            var canvasOrder = GetCanvasSortingOrder(transform);
+            var text = !string.IsNullOrWhiteSpace(textOverride)
+                ? textOverride!.Trim()
+                : ExtractButtonText(transform);
+            var (cx, cy, width, height) = UnityLookup.GetScreenBounds(transform);
+            var canvasOrder = UnityLookup.GetCanvasSortingOrder(transform);
             var onScreen = width > 0 && height > 0 && cx >= 0 && cx <= Screen.width && cy >= 0 && cy <= Screen.height;
 
             var tglComp = unityToggle ?? go.GetComponent<Toggle>();
             var vtComp = virtualToggle ?? (UnityLookup.IsUnityAlive(tglComp) ? null : go.GetComponent<global::VirtualToggle>());
-            var isToggle = UnityLookup.IsUnityAlive(tglComp) || UnityLookup.IsUnityAlive(vtComp);
-            var isOn = UnityLookup.IsUnityAlive(tglComp)
-                ? tglComp!.isOn
-                : (UnityLookup.IsUnityAlive(vtComp) && vtComp!.isOn);
+            var obsToggle = go.GetComponent<global::ObservationEgoGiftEnableToggle>()
+                ?? go.GetComponentInParent<global::ObservationEgoGiftEnableToggle>();
+            var isObsToggle = UnityLookup.IsUnityAlive(obsToggle) &&
+                (obsToggle!.gameObject == go ||
+                 (UnityLookup.IsUnityAlive(uiButton) &&
+                  UnityLookup.IsUnityAlive(obsToggle._mainButton) &&
+                  obsToggle._mainButton == uiButton));
+
+            var isToggle = UnityLookup.IsUnityAlive(tglComp) || UnityLookup.IsUnityAlive(vtComp) || isObsToggle;
+            var isOn = isObsToggle
+                ? obsToggle!._isEnableEgoGiftDetectToggle
+                : (UnityLookup.IsUnityAlive(tglComp)
+                    ? tglComp!.isOn
+                    : (UnityLookup.IsUnityAlive(vtComp) && vtComp!.isOn));
 
             results.Add(new ButtonCandidate
             {
@@ -384,6 +402,71 @@ internal sealed class UiDispatchService
             }
 
             AddCandidate("VirtualToggle", vt, virtualToggle: vt);
+        }
+
+        // 5. ChoiceEvent.PersonalityChoiceButton (COIN_EVENT sinner portraits)
+        var personalityButtons = UnityLookup.FindActive<PersonalityChoiceButton>();
+        for (var i = 0; i < personalityButtons.Count; i++)
+        {
+            var pBtn = personalityButtons[i];
+            if (!UnityLookup.IsUnityAlive(pBtn) || !pBtn!.isActiveAndEnabled)
+            {
+                continue;
+            }
+
+            var cantSelect = false;
+            try { cantSelect = pBtn.CantSelectButton(); } catch { }
+            if (cantSelect)
+            {
+                continue;
+            }
+
+            var targetComp = UnityLookup.IsUnityAlive(pBtn._trigger) ? (Component)pBtn._trigger : pBtn;
+            var sinnerName = string.Empty;
+            var sinnerId = 0;
+            var rate = 0f;
+            try
+            {
+                var unit = pBtn.UnitModel;
+                if (unit != null)
+                {
+                    sinnerId = unit.GetCharacterID();
+                    sinnerName = unit.GetName() ?? string.Empty;
+                }
+            }
+            catch
+            {
+            }
+
+            try { rate = pBtn.SuccessRate; } catch { }
+            var rateText = UnityLookup.IsUnityAlive(pBtn.tmp_successRate)
+                ? (pBtn.tmp_successRate.text ?? string.Empty).Trim()
+                : string.Empty;
+            var labelParts = new List<string>(2);
+            if (!string.IsNullOrEmpty(sinnerName))
+            {
+                labelParts.Add(sinnerName);
+            }
+            else if (sinnerId > 0)
+            {
+                labelParts.Add($"Sinner_{sinnerId}");
+            }
+
+            if (!string.IsNullOrEmpty(rateText))
+            {
+                labelParts.Add(rateText);
+            }
+            else if (rate > 0f)
+            {
+                var pct = rate <= 1.0f ? MathF.Round(rate * 100f) : MathF.Round(rate);
+                labelParts.Add($"{pct}%");
+            }
+
+            AddCandidate(
+                "EventTrigger",
+                targetComp,
+                slotTypeOverride: "PersonalityChoiceButton",
+                textOverride: labelParts.Count > 0 ? string.Join(" ", labelParts) : null);
         }
 
         return results;
@@ -850,12 +933,29 @@ internal sealed class UiDispatchService
             {
                 var panel = panels[i];
                 if (!UnityLookup.IsUnityAlive(panel)) continue;
+
+                string typeName;
+                string panelType;
+                bool isOpened;
+                string path;
+                try
+                {
+                    typeName = panel.GetIl2CppType().Name ?? string.Empty;
+                    panelType = panel.PanelType.ToString();
+                    isOpened = panel.IsOpened;
+                    path = UnityLookup.GetHierarchyPath(panel.transform);
+                }
+                catch
+                {
+                    continue;
+                }
+
                 writer.WriteStartObject();
                 writer.WriteString("kind", "UIPanel");
-                writer.WriteString("typeName", panel.GetIl2CppType().Name);
-                writer.WriteString("panelType", panel.PanelType.ToString());
-                writer.WriteBoolean("isOpened", panel.IsOpened);
-                writer.WriteString("path", UnityLookup.GetHierarchyPath(panel.transform));
+                writer.WriteString("typeName", typeName);
+                writer.WriteString("panelType", panelType);
+                writer.WriteBoolean("isOpened", isOpened);
+                writer.WriteString("path", path);
                 writer.WriteEndObject();
             }
 
@@ -864,20 +964,39 @@ internal sealed class UiDispatchService
             {
                 var popup = popups[i];
                 if (!UnityLookup.IsUnityAlive(popup)) continue;
+
+                string typeName;
+                string popupType;
+                bool isOpened;
+                string path;
+                try
+                {
+                    typeName = popup.GetIl2CppType().Name ?? string.Empty;
+                    popupType = popup.PopupType.ToString();
+                    isOpened = popup.IsOpened;
+                    path = UnityLookup.GetHierarchyPath(popup.transform);
+                }
+                catch
+                {
+                    continue;
+                }
+
                 writer.WriteStartObject();
                 writer.WriteString("kind", "UIPopup");
-                writer.WriteString("typeName", popup.GetIl2CppType().Name);
-                writer.WriteString("popupType", popup.PopupType.ToString());
-                writer.WriteBoolean("isOpened", popup.IsOpened);
-                writer.WriteString("path", UnityLookup.GetHierarchyPath(popup.transform));
+                writer.WriteString("typeName", typeName);
+                writer.WriteString("popupType", popupType);
+                writer.WriteBoolean("isOpened", isOpened);
+                writer.WriteString("path", path);
                 writer.WriteEndObject();
             }
         }
         catch
         {
         }
-
-        writer.WriteEndArray();
+        finally
+        {
+            writer.WriteEndArray();
+        }
     }
 
     private static void WriteButtons(Utf8JsonWriter writer)
@@ -930,19 +1049,6 @@ internal sealed class UiDispatchService
         writer.WriteEndObject();
     }
 
-    private static int GetCanvasSortingOrder(Transform transform)
-    {
-        try
-        {
-            var canvas = transform.GetComponentInParent<Canvas>();
-            return UnityLookup.IsUnityAlive(canvas) ? canvas!.sortingOrder : 0;
-        }
-        catch
-        {
-            return 0;
-        }
-    }
-
     private static string ExtractButtonText(Transform transform)
     {
         try
@@ -964,50 +1070,5 @@ internal sealed class UiDispatchService
         }
 
         return string.Empty;
-    }
-
-    private static (int CenterX, int CenterY, int Width, int Height) GetScreenBounds(Transform transform)
-    {
-        try
-        {
-            var rect = transform.TryCast<RectTransform>();
-            if (!UnityLookup.IsUnityAlive(rect))
-            {
-                return (0, 0, 0, 0);
-            }
-
-            var canvas = transform.GetComponentInParent<Canvas>();
-            Camera? cam = null;
-            if (UnityLookup.IsUnityAlive(canvas) && canvas!.renderMode != RenderMode.ScreenSpaceOverlay)
-            {
-                cam = canvas.worldCamera;
-            }
-
-            var corners = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<Vector3>(4);
-            rect!.GetWorldCorners(corners);
-            var minX = float.MaxValue;
-            var minY = float.MaxValue;
-            var maxX = float.MinValue;
-            var maxY = float.MinValue;
-
-            for (var i = 0; i < 4; i++)
-            {
-                var sp = RectTransformUtility.WorldToScreenPoint(cam, corners[i]);
-                if (sp.x < minX) minX = sp.x;
-                if (sp.y < minY) minY = sp.y;
-                if (sp.x > maxX) maxX = sp.x;
-                if (sp.y > maxY) maxY = sp.y;
-            }
-
-            var cx = (int)MathF.Round((minX + maxX) * 0.5f);
-            var cy = (int)MathF.Round((minY + maxY) * 0.5f);
-            var w = Math.Max(0, (int)MathF.Round(maxX - minX));
-            var h = Math.Max(0, (int)MathF.Round(maxY - minY));
-            return (cx, cy, w, h);
-        }
-        catch
-        {
-            return (0, 0, 0, 0);
-        }
     }
 }

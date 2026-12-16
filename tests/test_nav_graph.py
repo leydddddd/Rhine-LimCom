@@ -466,3 +466,151 @@ def test_navigator_handles_503_busy_and_passes_target_coords() -> None:
         target_x=640,
         target_y=88,
     )
+
+
+def test_suspended_md_run_on_main_ui_does_not_block_and_network_error_unwinds() -> None:
+    graph = NavigationGraph.load_default()
+
+    # Bug 1: Suspended MD run (isRunning=True, themeSelection.active=True) on MainUIScene must NOT block
+    suspended_mirror = {
+        "available": True,
+        "isRunning": True,
+        "dungeonId": 1,
+        "processType": "SelectThemeOfFloor",
+        "themeSelection": {"active": True, "panelActive": False},
+        "shop": {"active": False},
+    }
+    lobby_match = resolve_ui_graph(
+        {
+            "scene": "MainUIScene",
+            "nav": {"currentPhase": "LOBBY", "openPanels": ["MAINLOBBYUIPANEL"], "openPopups": []},
+        },
+        mirror_payload=suspended_mirror,
+        graph=graph,
+    )
+    assert lobby_match.node == "Lobby"
+    assert lobby_match.is_active_run_barrier is False
+
+    entrance_match = resolve_ui_graph(
+        {
+            "scene": "MainUIScene",
+            "nav": {
+                "currentPhase": "STAGE",
+                "openPanels": ["MIRRORDUNGEONENTRANCESCROLLUIPANEL", "CHAPTERSELECTIONUIPANEL"],
+                "openPopups": [],
+            },
+        },
+        mirror_payload=suspended_mirror,
+        graph=graph,
+    )
+    assert entrance_match.node == "MirrorDungeonEntrance"
+    assert entrance_match.is_active_run_barrier is False
+
+    # Opening Sinners (FORMATION) while a suspended MD run exists at another step must stay Sinners
+    sinners_match = resolve_ui_graph(
+        {
+            "scene": "MainUIScene",
+            "nav": {"currentPhase": "PERSONALITY", "openPanels": ["FORMATION"], "openPopups": []},
+        },
+        mirror_payload=suspended_mirror,
+        graph=graph,
+    )
+    assert sinners_match.node == "Sinners"
+    assert sinners_match.is_active_run_barrier is False
+
+    # Actual MD setup panels on MainUIScene DO resolve to their MD barrier nodes
+    assert (
+        resolve_ui_graph(
+            {
+                "scene": "MainUIScene",
+                "nav": {"openPanels": ["MIRROR_DUNGEON_START_BUFF"]},
+            },
+            mirror_payload={"available": True, "isRunning": True, "dungeonId": 1},
+            graph=graph,
+        ).node
+        == "MD_StartBuff"
+    )
+    assert (
+        resolve_ui_graph(
+            {
+                "scene": "MainUIScene",
+                "nav": {"openPanels": ["SELECT_EGO_GIFT_AS_CATEGORY"]},
+            },
+            mirror_payload={"available": True, "isRunning": True, "dungeonId": 1},
+            graph=graph,
+        ).node
+        == "MD_StartGift"
+    )
+    assert (
+        resolve_ui_graph(
+            {
+                "scene": "MainUIScene",
+                "nav": {"openPanels": ["OBSERVATION_EGOGIFT"]},
+            },
+            mirror_payload={"available": True, "isRunning": True, "dungeonId": 1},
+            graph=graph,
+        ).node
+        == "MD_Observation"
+    )
+    assert (
+        resolve_ui_graph(
+            {
+                "scene": "MainUIScene",
+                "nav": {"openPanels": ["FORMATION"]},
+            },
+            mirror_payload={
+                "available": True,
+                "isRunning": True,
+                "dungeonId": 1,
+                "processType": "SelectStartCharacter",
+            },
+            graph=graph,
+        ).node
+        == "MD_Formation"
+    )
+
+    # MirrorDungeonScene preserves barrier resolution
+    assert (
+        resolve_ui_graph(
+            {"scene": "MirrorDungeonScene"},
+            mirror_payload=suspended_mirror,
+            graph=graph,
+        ).node
+        == "MD_ThemeSelect"
+    )
+
+    # Live BattleScene name resolves to Combat
+    assert resolve_ui_graph({"scene": "BattleScene"}, graph=graph).node == "Combat"
+
+    # NetworkErrorPopup overrides active panels and unwinds via Retry
+    client = MagicMock()
+    client.get_ui.return_value = {
+        "scene": "MainUIScene",
+        "nav": {"openPanels": ["MAINLOBBYUIPANEL"], "openPopups": []},
+        "buttons": [
+            {
+                "path": "/Canvas/NetworkingUI/[Rect]ErrorUI/[Image]Frame/[Layout]ButtonsLayout/[Button]Retry",
+                "name": "[Button]Retry",
+                "text": "Retry",
+                "centerX": 960,
+                "centerY": 400,
+                "canvasOrder": 500,
+                "onScreen": True,
+                "interactable": True,
+            }
+        ],
+    }
+    client.get_mirror_state.return_value = suspended_mirror
+    client.click_button.return_value = {"ok": True}
+    nav2 = ScreenNavigator(graph, client)
+    err_step = nav2.step_toward("MirrorDungeonEntrance")
+    assert err_step.status == NavStatus.STEPPED
+    assert err_step.current_node == "NetworkErrorPopup"
+    client.click_button.assert_called_once_with(
+        path="[Rect]ErrorUI/[Image]Frame/[Layout]ButtonsLayout/[Button]Retry",
+        text="Retry",
+        fallback_x=960,
+        fallback_y=400,
+        target_x=960,
+        target_y=400,
+    )

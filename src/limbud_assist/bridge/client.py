@@ -206,6 +206,10 @@ class DirectBridgeClient:
             {"index": int(index), "themeId": int(theme_id)},
         )
 
+    def advance_choice_event(self) -> dict[str, Any]:
+        """Advance ChoiceEvent narration/result screen without OS mouse input (`POST /mirror/advance_event`)."""
+        return self._request("POST", "/mirror/advance_event", {})
+
     def battle_auto(self, mode: str, start_battle: bool = False) -> dict[str, Any]:
         """Trigger win-rate or damage auto-select and optionally start the turn (`POST /battle/auto`)."""
         return self._request(
@@ -340,6 +344,12 @@ class DryRunBridgeClient:
             f"POST /mirror/select_theme index={int(index)} themeId={int(theme_id)}",
             index=int(index),
             themeId=int(theme_id),
+        )
+
+    def advance_choice_event(self) -> dict[str, Any]:
+        return self._dry_action(
+            "advance_choice_event",
+            "POST /mirror/advance_event",
         )
 
     def battle_auto(self, mode: str, start_battle: bool = False) -> dict[str, Any]:

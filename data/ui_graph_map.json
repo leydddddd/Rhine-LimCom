@@ -329,10 +329,47 @@
       ],
       "phase_types": []
     },
+    "NetworkErrorPopup": {
+      "kind": "popup",
+      "description": "Transient networking error overlay with Retry button.",
+      "signature_paths": [
+        "[Rect]ErrorUI/[Image]Frame/[Layout]ButtonsLayout/[Button]Retry",
+        "ErrorUI"
+      ],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MD_ReEntryPopup": {
+      "kind": "popup",
+      "description": "Mirror Dungeon suspended run resume/cancel confirmation popup.",
+      "signature_paths": [
+        "[Rect]CheckPopup/PanelGroup/PopupBase/Container/[Script]ReEntryPanel/[Button]ConfirmReEnter",
+        "[Script]ReEntryPanel"
+      ],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MD_EgoGiftInfoPopup": {
+      "kind": "popup",
+      "description": "Mirror Dungeon newly acquired EGO Gift info popup.",
+      "signature_paths": [
+        "EgoGiftInfoPopup/MainPanel/[Button]ThickBlackBase",
+        "EgoGiftInfoPopup"
+      ],
+      "panel_types": [],
+      "popup_types": [
+        "EGO_GIFT_INFO",
+        "EGOGIFTINFOPOPUP"
+      ],
+      "phase_types": []
+    },
     "Combat": {
       "kind": "barrier",
       "description": "Active battle scene barrier.",
       "signature_paths": [
+        "BattleScene",
         "BattleUIScene"
       ],
       "panel_types": [],
@@ -346,6 +383,28 @@
       "description": "Active Mirror Dungeon DAG floor map.",
       "signature_paths": [
         "MirrorDungeonMapUIPanel"
+      ],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MD_StageInfo": {
+      "kind": "barrier",
+      "description": "Mirror Dungeon node stage info overlay before formation.",
+      "signature_paths": [
+        "StageInfoUI",
+        "[Button]EnterButton"
+      ],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MD_DungeonFormation": {
+      "kind": "barrier",
+      "description": "Mirror Dungeon node pre-battle formation panel (Ver 2.0).",
+      "signature_paths": [
+        "DungeonFormationUIPanel (Ver 2.0)",
+        "DungeonFormationUIPanel (Ver 2.0)/[Script]EnterManager/[Button]StartBattle"
       ],
       "panel_types": [],
       "popup_types": [],
@@ -761,6 +820,51 @@
       "description": "Dismiss generic confirmation popup."
     },
     {
+      "src": "NetworkErrorPopup",
+      "dst": "Lobby",
+      "kind": "unwind",
+      "button_path": "[Rect]ErrorUI/[Image]Frame/[Layout]ButtonsLayout/[Button]Retry",
+      "button_text": "Retry",
+      "cost": 1.0,
+      "description": "Retry transient network error popup."
+    },
+    {
+      "src": "MirrorDungeonEntrance",
+      "dst": "MD_ReEntryPopup",
+      "kind": "enter",
+      "button_path": "MirrorDungeonEntranceScrollUIPanel/button_enter",
+      "button_text": "Enter",
+      "cost": 10.0,
+      "description": "Open Mirror Dungeon Re-Entry popup for a suspended run."
+    },
+    {
+      "src": "MD_ReEntryPopup",
+      "dst": "MD_Map",
+      "kind": "enter",
+      "button_path": "[Rect]CheckPopup/PanelGroup/PopupBase/Container/[Script]ReEntryPanel/[Button]ConfirmReEnter",
+      "button_text": "Resume",
+      "cost": 1.0,
+      "description": "Resume suspended Mirror Dungeon run."
+    },
+    {
+      "src": "MD_ReEntryPopup",
+      "dst": "MirrorDungeonEntrance",
+      "kind": "unwind",
+      "button_path": "[Rect]CheckPopup/PanelGroup/PopupBase/Container/[Script]ReEntryPanel/[Button]CancelReEnter",
+      "button_text": "Cancel",
+      "cost": 1.0,
+      "description": "Cancel Mirror Dungeon re-entry popup without forfeiting."
+    },
+    {
+      "src": "MD_EgoGiftInfoPopup",
+      "dst": "MD_Map",
+      "kind": "unwind",
+      "button_path": "EgoGiftInfoPopup/MainPanel/[Button]ThickBlackBase",
+      "button_text": "",
+      "cost": 1.0,
+      "description": "Dismiss EGO Gift info popup."
+    },
+    {
       "src": "MirrorDungeonEntrance",
       "dst": "MD_StartBuff",
       "kind": "enter",
@@ -795,6 +899,28 @@
       "dst": "MD_Map",
       "kind": "run_step",
       "button_text": "Confirm",
+      "cost": 1.0
+    },
+    {
+      "src": "MD_Map",
+      "dst": "MD_StageInfo",
+      "kind": "run_step",
+      "cost": 1.0
+    },
+    {
+      "src": "MD_StageInfo",
+      "dst": "MD_DungeonFormation",
+      "kind": "run_step",
+      "button_path": "[Button]EnterButton",
+      "button_text": "To Battle!",
+      "cost": 1.0
+    },
+    {
+      "src": "MD_DungeonFormation",
+      "dst": "Combat",
+      "kind": "run_step",
+      "button_path": "DungeonFormationUIPanel (Ver 2.0)/[Script]EnterManager/[Button]StartBattle",
+      "button_text": "To Battle!",
       "cost": 1.0
     },
     {
