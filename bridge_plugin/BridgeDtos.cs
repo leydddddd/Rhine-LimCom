@@ -322,6 +322,14 @@ internal sealed class UiClickButtonRequest
     public string Text { get; set; } = string.Empty;
     public int FallbackX { get; set; }
     public int FallbackY { get; set; }
+    public int? TargetX { get; set; }
+    public int? TargetY { get; set; }
+}
+
+internal sealed class MirrorSelectThemeRequest
+{
+    public int Index { get; set; }
+    public int ThemeId { get; set; }
 }
 
 internal sealed class BattleAutoRequest

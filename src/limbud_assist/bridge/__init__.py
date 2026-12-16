@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from limbud_assist.bridge.client import (
+    BridgeBusyError,
     BridgeError,
     DirectBridgeClient,
     DryRunBridgeClient,
@@ -25,6 +26,7 @@ from limbud_assist.bridge.installer import (
 __all__ = [
     "BRIDGE_DLL_NAME",
     "BepInExStatus",
+    "BridgeBusyError",
     "BridgeError",
     "CONFLICTING_PLUGINS",
     "DirectBridgeClient",

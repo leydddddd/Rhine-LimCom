@@ -6,13 +6,16 @@ from collections.abc import Callable
 import time
 from typing import Any
 
-from limbud_assist.bridge.client import BridgeError, SpeedHackTrippedError
+from limbud_assist.bridge.client import BridgeBusyError, BridgeError, SpeedHackTrippedError
 from limbud_assist.config import AppConfig
 from limbud_assist.logging_setup import AssistLogger
 from limbud_assist.main_tasks.claims import AutoClaimRunner
 from limbud_assist.main_tasks.enkephalin import EnkephalinRunner
 from limbud_assist.masterdb.loader import MasterDB
 from limbud_assist.mirror.runner import MirrorDungeonRunner
+from limbud_assist.nav.graph import NavigationGraph, ResolvedLocation
+from limbud_assist.nav.navigator import NavStatus, ScreenNavigator
+from limbud_assist.nav.ui_graph import resolve_ui_graph
 
 
 class DailyRoutineRunner:
@@ -28,6 +31,7 @@ class DailyRoutineRunner:
         pause_check: Callable[[], bool] | None = None,
         stop_check: Callable[[], bool] | None = None,
         poll_interval_sec: float = 0.2,
+        navigator: ScreenNavigator | None = None,
     ) -> None:
         self.cfg = cfg
         self.client = client
@@ -37,6 +41,52 @@ class DailyRoutineRunner:
         self.pause_check = pause_check
         self.stop_check = stop_check
         self.poll_interval_sec = max(0.0, float(poll_interval_sec))
+        self.navigator = navigator
+        self._default_nav: ScreenNavigator | None = None
+
+    def _get_navigator(self) -> ScreenNavigator:
+        if self.navigator is not None:
+            return self.navigator
+        if self._default_nav is None:
+            self._default_nav = ScreenNavigator(NavigationGraph.load_default(), self.client, self.logger)
+        return self._default_nav
+
+    def _navigate_to(self, target_node: str, max_nav_steps: int = 10) -> None:
+        """Return to `target_node` via ScreenNavigator when live `/ui` indicates a non-barrier screen."""
+        if not hasattr(self.client, "get_ui"):
+            return
+        nav = self._get_navigator()
+        for _ in range(max_nav_steps):
+            if self.stop_check is not None and self.stop_check():
+                return
+            try:
+                ui_payload = self.client.get_ui()
+            except BridgeBusyError:
+                if self.poll_interval_sec > 0.0:
+                    time.sleep(self.poll_interval_sec)
+                continue
+            if not isinstance(ui_payload, dict):
+                return
+            match = resolve_ui_graph(ui_payload, graph=nav.graph)
+            if match.node in (target_node, "Unknown") or match.is_active_run_barrier:
+                return
+            loc = ResolvedLocation(
+                node=match.node,
+                confidence=match.confidence,
+                source=match.source,
+                in_transition=match.in_transition,
+                is_active_run_barrier=match.is_active_run_barrier,
+                matched_signatures=match.matched_signatures,
+                active_panels=match.active_panels,
+                active_popups=match.active_popups,
+                available_edges=nav.graph.outgoing(match.node),
+                details={"bound_buttons": match.bound_buttons},
+            )
+            res = nav.step_toward(target_node, location=loc)
+            if res.status in (NavStatus.ARRIVED, NavStatus.BLOCKED_IN_ACTIVE_RUN, NavStatus.UNREACHABLE, NavStatus.STUCK):
+                return
+            if self.poll_interval_sec > 0.0:
+                time.sleep(self.poll_interval_sec)
 
     def _emit_status(self, status: str) -> None:
         if self.on_status is not None:
@@ -67,6 +117,7 @@ class DailyRoutineRunner:
             if self.cfg.daily.run_enkephalin:
                 self._emit_status("DAILY · ENKEPHALIN")
                 self.logger.info("Main", "Daily Routine Stage 1: Enkephalin Exchange.")
+                self._navigate_to("Lobby")
                 res = EnkephalinRunner(self.cfg.enkephalin, self.client, self.logger).run(
                     stop_check=self.stop_check
                 )
@@ -99,6 +150,7 @@ class DailyRoutineRunner:
                     pause_check=self.pause_check,
                     stop_check=self.stop_check,
                     poll_interval_sec=self.poll_interval_sec,
+                    navigator=self.navigator,
                 ).run()
                 if md_code != 0:
                     return 1
@@ -110,6 +162,7 @@ class DailyRoutineRunner:
             if self.cfg.daily.run_auto_claim:
                 self._emit_status("DAILY · AUTO CLAIM")
                 self.logger.info("Main", "Daily Routine Stage 4: Auto Claim Rewards.")
+                self._navigate_to("Lobby")
                 claim_res = AutoClaimRunner(self.cfg.auto_claim, self.client, self.logger).run(
                     stop_check=self.stop_check
                 )

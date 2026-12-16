@@ -57,6 +57,7 @@ UNSAFE_BUTTON_KEYWORDS: frozenset[str] = frozenset(
         "unseal",
         "consume",
         "levelup",
+        "quit",
     }
 )
 
@@ -73,6 +74,7 @@ _SUBSTRING_BLOCKED_PATTERNS: tuple[str, ...] = (
     "dispense",
     "uptie",
     "unseal",
+    "[button]quit",
 )
 
 _TOKEN_RE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?=[A-Z][a-z]|\b|\d|_)|[0-9]+")

@@ -341,3 +341,152 @@ def test_floor_3_early_exit() -> None:
 
 def test_all_process_types_mapped() -> None:
     assert set(MIRROR_DUNGEON_PROCESS_TYPES.keys()) == set(range(1, 14))
+
+
+def test_runner_contract_with_live_mirror_service_payloads() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            difficulty="normal",
+            run_count=1,
+            auto_claim_achievements=False,
+        )
+    )
+
+    class LiveContractClient(ScriptedMirrorClient):
+        def __init__(self, mirror_seq: list[dict[str, Any]], ui_seq: list[dict[str, Any]]) -> None:
+            super().__init__(mirror_sequence=mirror_seq)
+            self._ui_seq = list(ui_seq)
+            self.selected_themes: list[tuple[int, int]] = []
+
+        def get_ui(self) -> dict[str, Any]:
+            if len(self._ui_seq) > 1:
+                return dict(self._ui_seq.pop(0))
+            return dict(self._ui_seq[0])
+
+        def select_mirror_theme(self, index: int, theme_id: int) -> dict[str, Any]:
+            self.selected_themes.append((index, theme_id))
+            return {"ok": True, "index": index, "themeId": theme_id}
+
+    # Starts on Drive, navigates to MirrorDungeonEntrance, enters MD, handles MirrorService schema
+    ui_seq = [
+        {"nav": {"openPanels": ["CHAPTERSELECTIONUIPANEL"]}},
+        {"nav": {"openPanels": ["MIRRORDUNGEONENTRANCESCROLLUIPANEL"]}},
+        {
+            "buttons": [
+                {"path": "MirrorDungeonEntranceScrollUIPanel/button_enter", "name": "button_enter", "interactable": True}
+            ]
+        },
+        {
+            "buttons": [
+                {"path": "MirrorDungeonSelectCharacterUIPanel/[Toggle]TeamToggle (1)", "interactable": True},
+                {"path": "MirrorDungeonSelectCharacterUIPanel/[Script]EnterManager/[Button]StartBattle", "interactable": True},
+            ]
+        },
+        {
+            "buttons": [
+                {"path": "MirrorDungeonSelectCharacterUIPanel/[Toggle]TeamToggle (1)", "interactable": True},
+                {"path": "MirrorDungeonSelectCharacterUIPanel/[Script]EnterManager/[Button]StartBattle", "interactable": True},
+            ]
+        },
+        {"buttons": []},
+    ]
+    mirror_seq: list[dict[str, Any]] = [
+        # Entrance state (dungeonId=-1 even if stale isRunning=True, shop.active=False must NOT trigger shop)
+        {"available": True, "isRunning": True, "dungeonId": -1, "shop": {"active": False, "slots": []}},
+        {"available": True, "isRunning": False, "dungeonId": -1, "shop": {"active": False, "slots": []}},
+        # Formation (proc 2)
+        {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "remainRewardEvents": [{"rewardType": "SelectStartCharacter"}]},
+        # Theme selection with mixed NORMAL/HARD candidates -> picks NORMAL poolIdx=2 (tid=502) via select_mirror_theme
+        {
+            "available": True,
+            "isRunning": True,
+            "dungeonId": 1,
+            "currentFloor": 2,
+            "remainRewardEvents": [{"rewardType": "SelectThemeOfFloor"}],
+            "themeSelection": {
+                "active": True,
+                "panelActive": True,
+                "freeRefreshesLeft": 0,
+                "refreshButtonPath": "/ThemePanel/btn_refresh",
+                "candidates": [
+                    {"index": 0, "poolIdx": 7, "tid": 502, "difficulty": "HARD"},
+                    {"index": 1, "poolIdx": 2, "tid": 502, "difficulty": "NORMAL"},
+                    {"index": 2, "poolIdx": 1, "tid": 501, "difficulty": "NORMAL"},
+                ],
+            },
+        },
+        # Map using MirrorService's map.nodes + shop.active=False must go to MAP, not SHOP
+        {
+            "available": True,
+            "isRunning": True,
+            "dungeonId": 1,
+            "currentFloor": 2,
+            "currentNodeId": 10,
+            "cost": 150,
+            "shop": {"active": False, "slots": []},
+            "choiceEvent": {"active": False, "options": []},
+            "map": {
+                "nodes": [
+                    {"nodeId": 10, "floor": 2, "sector": 0, "encounter": 0, "nextNodes": [11]},
+                    {
+                        "nodeId": 11,
+                        "floor": 2,
+                        "sector": 1,
+                        "encounter": 3,
+                        "nextNodes": [],
+                        "buttonPath": "/Map/Node_11/btn_node",
+                    },
+                ]
+            },
+        },
+        # Choice event with choiceEvent.active=True & real buttonPath
+        {
+            "available": True,
+            "isRunning": True,
+            "dungeonId": 1,
+            "currentFloor": 2,
+            "shop": {"active": False},
+            "choiceEvent": {
+                "active": True,
+                "eventId": 9001,
+                "options": [{"buttonPath": "/Choice/Btn0", "predictedRate": "HIGH"}],
+            },
+        },
+        # Battle reward popup with real buttonPath
+        {
+            "available": True,
+            "isRunning": True,
+            "dungeonId": 1,
+            "currentFloor": 2,
+            "battleRewardPopup": {
+                "active": True,
+                "cards": [{"rewardType": "EGO_GIFT", "buttonPath": "/Reward/CardSlot0"}],
+            },
+        },
+        # Shop active=True
+        {
+            "available": True,
+            "isRunning": True,
+            "dungeonId": 1,
+            "currentFloor": 2,
+            "cost": 50,
+            "shop": {"active": True, "slots": []},
+        },
+        {"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True},
+    ]
+
+    client = LiveContractClient(mirror_seq=mirror_seq, ui_seq=ui_seq)
+    code = MirrorDungeonRunner(cfg, client, db, AssistLogger(), poll_interval_sec=0.0).run()
+    assert code == 0
+
+    paths = [p for p, _ in client.clicks]
+    assert "[Button]EnterMirrorDungeon/[Rect]Items/[Button]DungeonBanner" in paths
+    assert "MirrorDungeonEntranceScrollUIPanel/button_enter" in paths
+    assert "MirrorDungeonSelectCharacterUIPanel/[Toggle]TeamToggle (1)" in paths
+    assert "MirrorDungeonSelectCharacterUIPanel/[Script]EnterManager/[Button]StartBattle" in paths
+    assert client.selected_themes == [(2, 502)]
+    assert "/Map/Node_11/btn_node" in paths
+    assert "/Choice/Btn0" in paths
+    assert "/Reward/CardSlot0" in paths
+    assert "MirrorDungeonShopUIController/btn_leave" in paths

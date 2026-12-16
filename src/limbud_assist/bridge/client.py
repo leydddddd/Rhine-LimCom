@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import requests
@@ -11,6 +12,10 @@ from limbud_assist.logging_setup import AssistLogger
 
 class BridgeError(RuntimeError):
     """Raised when the Direct Bridge HTTP endpoint fails or returns invalid data."""
+
+
+class BridgeBusyError(BridgeError):
+    """Raised when the Direct Bridge returns HTTP 503 (scene load or UI transition)."""
 
 
 class SpeedHackTrippedError(BridgeError):
@@ -35,10 +40,12 @@ class DirectBridgeClient:
         base_url: str = "http://127.0.0.1:8767",
         timeout: float = 3.0,
         logger: AssistLogger | None = None,
+        retry_503_delay_sec: float = 0.35,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = float(timeout)
         self._logger = logger
+        self.retry_503_delay_sec = max(0.0, float(retry_503_delay_sec))
         self._session = requests.Session()
 
     def __enter__(self) -> DirectBridgeClient:
@@ -62,17 +69,36 @@ class DirectBridgeClient:
         json_body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         url = f"{self.base_url}{path}"
-        try:
-            response = self._session.request(
-                method,
-                url,
-                json=json_body,
-                timeout=self.timeout,
-            )
-        except requests.RequestException as exc:
-            msg = f"{method} {path} failed: {exc}"
+        is_get = method.upper() == "GET"
+        max_attempts = 3 if is_get else 1
+
+        response: requests.Response | None = None
+        for attempt in range(max_attempts):
+            try:
+                response = self._session.request(
+                    method,
+                    url,
+                    json=json_body,
+                    timeout=self.timeout,
+                )
+            except requests.RequestException as exc:
+                msg = f"{method} {path} failed: {exc}"
+                self._log_error(msg)
+                raise BridgeError(msg) from exc
+
+            if response.status_code == 503 and attempt + 1 < max_attempts:
+                delay = self.retry_503_delay_sec * (2**attempt)
+                if delay > 0.0:
+                    time.sleep(delay)
+                continue
+            break
+
+        assert response is not None
+        if response.status_code == 503:
+            detail = response.text.strip()
+            msg = f"{method} {path} returned HTTP 503: {detail}"
             self._log_error(msg)
-            raise BridgeError(msg) from exc
+            raise BridgeBusyError(msg)
 
         if response.status_code >= 400:
             detail = response.text.strip()
@@ -156,17 +182,28 @@ class DirectBridgeClient:
         text: str = "",
         fallback_x: int = 0,
         fallback_y: int = 0,
+        target_x: int | None = None,
+        target_y: int | None = None,
     ) -> dict[str, Any]:
         """Dispatch a UI button click by hierarchy path/text with optional fallback coords (`POST /ui/click_button`)."""
+        payload: dict[str, Any] = {
+            "path": path,
+            "text": text,
+            "fallbackX": int(fallback_x),
+            "fallbackY": int(fallback_y),
+        }
+        if target_x is not None:
+            payload["targetX"] = int(target_x)
+        if target_y is not None:
+            payload["targetY"] = int(target_y)
+        return self._request("POST", "/ui/click_button", payload)
+
+    def select_mirror_theme(self, index: int, theme_id: int) -> dict[str, Any]:
+        """Confirm a Mirror Dungeon theme pack by pool/slot index and themeId (`POST /mirror/select_theme`)."""
         return self._request(
             "POST",
-            "/ui/click_button",
-            {
-                "path": path,
-                "text": text,
-                "fallbackX": int(fallback_x),
-                "fallbackY": int(fallback_y),
-            },
+            "/mirror/select_theme",
+            {"index": int(index), "themeId": int(theme_id)},
         )
 
     def battle_auto(self, mode: str, start_battle: bool = False) -> dict[str, Any]:
@@ -279,7 +316,14 @@ class DryRunBridgeClient:
         text: str = "",
         fallback_x: int = 0,
         fallback_y: int = 0,
+        target_x: int | None = None,
+        target_y: int | None = None,
     ) -> dict[str, Any]:
+        extra: dict[str, Any] = {}
+        if target_x is not None:
+            extra["targetX"] = int(target_x)
+        if target_y is not None:
+            extra["targetY"] = int(target_y)
         return self._dry_action(
             "click_button",
             f"POST /ui/click_button path={path!r} text={text!r} fallback=({int(fallback_x)}, {int(fallback_y)})",
@@ -287,6 +331,15 @@ class DryRunBridgeClient:
             text=text,
             fallbackX=int(fallback_x),
             fallbackY=int(fallback_y),
+            **extra,
+        )
+
+    def select_mirror_theme(self, index: int, theme_id: int) -> dict[str, Any]:
+        return self._dry_action(
+            "select_mirror_theme",
+            f"POST /mirror/select_theme index={int(index)} themeId={int(theme_id)}",
+            index=int(index),
+            themeId=int(theme_id),
         )
 
     def battle_auto(self, mode: str, start_battle: bool = False) -> dict[str, Any]:

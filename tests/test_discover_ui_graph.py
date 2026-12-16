@@ -40,6 +40,7 @@ def test_is_safe_button_blocks_dangerous_and_paid_keywords() -> None:
         ("Shop/btn_sellGift", "btn_sellGift", "Sell"),
         ("Shop/btn_fuse", "btn_fuse", "Fuse"),
         ("Shop/btn_enhance", "btn_enhance", "Enhance"),
+        ("SettingsPopup/[Button]Quit", "[Button]Quit", "Quit"),
         ("", "", ""),
     ]
     for path, name, text in unsafe_cases:

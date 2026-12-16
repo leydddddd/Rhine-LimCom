@@ -8,16 +8,20 @@ from typing import Any
 from limbud_assist.nav.graph import ACTIVE_RUN_BARRIER_NODES, NavEdge, NavigationGraph
 
 _POPUP_TYPE_TO_NODE: dict[str, str] = {
+    "ASK_SETTINGS": "AskSettingsPopup",
+    "SETTINGS": "SettingsPopup",
     "MAILBOX": "MailboxPopup",
     "BATTLEPASS": "BattlePassPopup",
     "BATTLE_PASS": "BattlePassPopup",
     "ACHIEVEMENT": "MirrorAchievementPopup",
     "MIRROR_ACHIEVEMENT": "MirrorAchievementPopup",
     "MIRRORDUNGEON_ACHIEVEMENT": "MirrorAchievementPopup",
+    "MIRRORDUNGEONACHIEVEMENTUIPOPUP": "MirrorAchievementPopup",
+    "PURCHASE_ENKEPHALIN": "EnkephalinModulePopup",
     "PURCHASE_ENKEPHALIN_MODULE": "EnkephalinModulePopup",
     "ENKEPHALIN_MODULE": "EnkephalinModulePopup",
+    "BONUSUNITDESCPOPUP": "MD_BonusUnitPopup",
     "NOTICE": "NoticePopup",
-    "SIDE_NOTICE": "NoticePopup",
     "ATTENDANCE_REWARDS": "AttendancePopup",
     "DAILY_LOGIN_EVENT": "AttendancePopup",
     "ATTENDANCE": "AttendancePopup",
@@ -28,19 +32,33 @@ _POPUP_TYPE_TO_NODE: dict[str, str] = {
 
 _PANEL_TYPE_TO_NODE: dict[str, str] = {
     "MIRRORDUNGEONENTRANCE": "MirrorDungeonEntrance",
+    "MIRRORDUNGEONENTRANCESCROLLUIPANEL": "MirrorDungeonEntrance",
     "MIRROR_DUNGEON_ENTRANCE": "MirrorDungeonEntrance",
     "MIRROR_DUNGEON": "MirrorDungeonEntrance",
     "STAGECHAPTERSELECTIONSCREEN": "Drive",
     "STAGE_CHAPTER_SELECTION_SCREEN": "Drive",
     "STAGE_CHAPTER_SELECTION": "Drive",
+    "CHAPTERSELECTIONUIPANEL": "Drive",
     "DRIVE": "Drive",
+    "REWARD_DUNGEON": "Luxcavation",
+    "REWARDDUNGEONUIPANEL": "Luxcavation",
     "EXP_DUNGEON": "LuxcavationExp",
     "LUXCAVATION_EXP": "LuxcavationExp",
     "THREAD_DUNGEON": "LuxcavationThread",
     "LUXCAVATION_THREAD": "LuxcavationThread",
     "RAILWAY_DUNGEON": "RefractionRailway",
     "REFRACTION_RAILWAY": "RefractionRailway",
-    "FORMATION": "MD_Formation",
+    "RAILWAYDUNGEONENTRANCEUIPANEL_MULTIPLELINE": "RefractionRailway",
+    "EVENT_CULTIVATION_MAIN": "EventHub",
+    "CULTIVATION_MAINEVENT": "EventHub",
+    "FORMATION": "Sinners",
+    "FORMATIONUIPANEL": "Sinners",
+    "SINNER_LIST": "Sinners",
+    "PERSONALITY": "Sinners",
+    "STORY": "Theater",
+    "GACHA": "Gacha",
+    "STORE": "Store",
+    "MAINLOBBYUIPANEL": "Lobby",
     "LOBBY": "Lobby",
     "MAIN": "Lobby",
     "WINDOW": "Lobby",
@@ -49,6 +67,10 @@ _PANEL_TYPE_TO_NODE: dict[str, str] = {
 _PHASE_TYPE_TO_NODE: dict[str, str] = {
     "LOBBY": "Lobby",
     "STAGE": "Drive",
+    "PERSONALITY": "Sinners",
+    "STORY": "Theater",
+    "GACHA": "Gacha",
+    "STORE": "Store",
     "BATTLE": "Combat",
 }
 
@@ -66,6 +88,8 @@ _PROCESS_TYPE_TO_NODE: dict[str, str] = {
 }
 
 _IGNORED_ENUM_VALUES: frozenset[str] = frozenset({"", "NONE", "NULL", "0"})
+_IGNORED_PANEL_NAMES: frozenset[str] = frozenset({"FADEEFFECT", "FADEEFFECTUIPANEL", "UNITASKFADEEFFECTUIPANEL"})
+_IGNORED_POPUP_NAMES: frozenset[str] = frozenset({"ELEMENTTOOLTIP", "SIDE_NOTICE"})
 
 
 @dataclass(frozen=True)
@@ -108,9 +132,8 @@ def _detect_transition(ui_payload: dict[str, Any]) -> bool:
                 continue
             if panel.get("isOpened", True) is False:
                 continue
-            type_name = str(panel.get("typeName", "") or "")
-            path = str(panel.get("path", "") or "")
-            if "fadeeffect" in type_name.lower() or "fadeeffect" in path.lower():
+            type_name = str(panel.get("typeName", "") or "").strip()
+            if type_name in ("FadeEffectUIPanel", "FadeEffect"):
                 return True
     return False
 
@@ -125,15 +148,33 @@ def _extract_opened_panels_and_popups(
 
     for key in ("MAINUI_POPUP_TYPE", "mainUiPopupType", "popupType", "popup_type"):
         tok = _norm_token(ui_payload.get(key))
-        if tok not in _IGNORED_ENUM_VALUES:
+        if tok not in _IGNORED_ENUM_VALUES and tok not in _IGNORED_POPUP_NAMES:
             raw_popup_labels.append(str(ui_payload[key]).strip())
             popup_candidates.append(tok)
 
     for key in ("MAINUI_PANEL_TYPE", "mainUiPanelType", "panelType", "panel_type"):
         tok = _norm_token(ui_payload.get(key))
-        if tok not in _IGNORED_ENUM_VALUES:
+        if tok not in _IGNORED_ENUM_VALUES and tok not in _IGNORED_PANEL_NAMES:
             raw_panel_labels.append(str(ui_payload[key]).strip())
             panel_candidates.append(tok)
+
+    nav = ui_payload.get("nav")
+    if isinstance(nav, dict):
+        nav_popups = nav.get("openPopups")
+        if isinstance(nav_popups, list):
+            for entry in nav_popups:
+                tok = _norm_token(entry)
+                if tok not in _IGNORED_ENUM_VALUES and tok not in _IGNORED_POPUP_NAMES:
+                    raw_popup_labels.append(str(entry).strip())
+                    popup_candidates.append(tok)
+
+        nav_panels = nav.get("openPanels")
+        if isinstance(nav_panels, list):
+            for entry in nav_panels:
+                tok = _norm_token(entry)
+                if tok not in _IGNORED_ENUM_VALUES and tok not in _IGNORED_PANEL_NAMES:
+                    raw_panel_labels.append(str(entry).strip())
+                    panel_candidates.append(tok)
 
     raw_panels = ui_payload.get("activePanels", ())
     if isinstance(raw_panels, list):
@@ -148,20 +189,24 @@ def _extract_opened_panels_and_popups(
             popup_type = str(entry.get("popupType", "") or "").strip()
 
             if kind == "UIPopup" or (_norm_token(popup_type) not in _IGNORED_ENUM_VALUES):
+                if _norm_token(popup_type) in _IGNORED_POPUP_NAMES or _norm_token(type_name) in _IGNORED_POPUP_NAMES:
+                    continue
                 label = popup_type if _norm_token(popup_type) not in _IGNORED_ENUM_VALUES else type_name
                 if label:
                     raw_popup_labels.append(label)
                 for val in (popup_type, type_name):
                     tok = _norm_token(val)
-                    if tok not in _IGNORED_ENUM_VALUES:
+                    if tok not in _IGNORED_ENUM_VALUES and tok not in _IGNORED_POPUP_NAMES:
                         popup_candidates.append(tok)
             else:
+                if _norm_token(type_name) in _IGNORED_PANEL_NAMES or _norm_token(panel_type) in _IGNORED_PANEL_NAMES:
+                    continue
                 label = panel_type if _norm_token(panel_type) not in _IGNORED_ENUM_VALUES else type_name
                 if label:
                     raw_panel_labels.append(label)
                 for val in (panel_type, type_name):
                     tok = _norm_token(val)
-                    if tok not in _IGNORED_ENUM_VALUES:
+                    if tok not in _IGNORED_ENUM_VALUES and tok not in _IGNORED_PANEL_NAMES:
                         panel_candidates.append(tok)
 
     return raw_panel_labels, raw_popup_labels, panel_candidates, popup_candidates
@@ -173,7 +218,7 @@ def _lookup_node_from_candidates(
     graph: NavigationGraph | None,
     graph_attr: str,
     *,
-    deprioritize: frozenset[str] = frozenset(),
+    deprioritize: tuple[str, ...] | frozenset[str] = (),
 ) -> str | None:
     resolved: list[str] = []
     for tok in candidates:
@@ -187,14 +232,21 @@ def _lookup_node_from_candidates(
                     break
         if matched_node is None:
             matched_node = builtin_map.get(tok) or builtin_map.get(compact) or builtin_map.get(tok.replace("_", ""))
+        if matched_node is None and graph_attr == "panel_types" and tok.startswith("EVENT_") and tok.endswith("_MAIN"):
+            matched_node = "EventHub"
         if matched_node:
             resolved.append(matched_node)
 
     if not resolved:
         return None
+    deprio_set = set(deprioritize)
     for candidate in reversed(resolved):
-        if candidate not in deprioritize:
+        if candidate not in deprio_set:
             return candidate
+    if isinstance(deprioritize, tuple):
+        for low_prio in deprioritize:
+            if low_prio in resolved:
+                return low_prio
     return resolved[-1]
 
 
@@ -203,33 +255,41 @@ def _resolve_barrier(
     mirror_payload: dict[str, Any] | None,
 ) -> tuple[str, str] | None:
     if isinstance(mirror_payload, dict) and mirror_payload.get("available", True) is not False:
+        dungeon_id = mirror_payload.get("dungeonId", 1)
+        has_valid_dungeon = dungeon_id != -1
+
         ego_gift = mirror_payload.get("egoGiftSelect")
-        if isinstance(ego_gift, dict) and ego_gift.get("active"):
+        if isinstance(ego_gift, dict) and ego_gift.get("active") and (has_valid_dungeon or ego_gift.get("panelActive")):
             if ego_gift.get("isMountingTrial"):
                 return "MD_MountingTrial", "mirror_state"
             return "MD_EgoGiftSelect", "mirror_state"
 
         battle_reward = mirror_payload.get("battleRewardPopup")
-        if isinstance(battle_reward, dict) and battle_reward.get("active"):
+        if isinstance(battle_reward, dict) and battle_reward.get("active") and has_valid_dungeon:
             return "MD_BattleReward", "mirror_state"
 
         choice_event = mirror_payload.get("choiceEvent")
-        if isinstance(choice_event, dict) and choice_event.get("active"):
+        if isinstance(choice_event, dict) and choice_event.get("active") and has_valid_dungeon:
             return "MD_ChoiceEvent", "mirror_state"
 
         shop = mirror_payload.get("shop")
-        if isinstance(shop, dict) and shop.get("active"):
+        if isinstance(shop, dict) and shop.get("active") and has_valid_dungeon:
             return "MD_Shop", "mirror_state"
 
         theme_sel = mirror_payload.get("themeSelection")
-        if isinstance(theme_sel, dict) and theme_sel.get("active"):
+        if (
+            isinstance(theme_sel, dict)
+            and theme_sel.get("active")
+            and theme_sel.get("panelActive") is not False
+            and (has_valid_dungeon or theme_sel.get("panelActive") is True)
+        ):
             return "MD_ThemeSelect", "mirror_state"
 
         scene = str(ui_payload.get("scene", "") or "").lower()
         if "battle" in scene:
             return "Combat", "scene"
 
-        if mirror_payload.get("isRunning"):
+        if mirror_payload.get("isRunning") and has_valid_dungeon:
             proc_tok = _norm_token(mirror_payload.get("processType"))
             if proc_tok in _PROCESS_TYPE_TO_NODE:
                 return _PROCESS_TYPE_TO_NODE[proc_tok], "mirror_state"
@@ -285,7 +345,7 @@ def _bind_ego_buttons(
     for edge in ego.edges:
         if edge.src != node:
             continue
-        best_score = 0
+        best_rank: tuple[int, int, int] = (0, -1, -10**9)
         best_btn: dict[str, Any] | None = None
         for btn in raw_buttons:
             if not isinstance(btn, dict):
@@ -293,8 +353,13 @@ def _bind_ego_buttons(
             if btn.get("interactable", True) is False:
                 continue
             score = _score_button_for_edge(btn, edge)
-            if score > best_score:
-                best_score = score
+            if score <= 0:
+                continue
+            on_screen_flag = 1 if btn.get("onScreen", True) is not False else 0
+            canvas_order = int(btn.get("canvasOrder", 0) or 0)
+            rank = (score, on_screen_flag, canvas_order)
+            if rank > best_rank:
+                best_rank = rank
                 best_btn = btn
         if best_btn is not None:
             bound[edge.dst] = {
@@ -303,6 +368,8 @@ def _bind_ego_buttons(
                 "text": str(best_btn.get("text", "") or ""),
                 "centerX": int(best_btn.get("centerX", 0) or 0),
                 "centerY": int(best_btn.get("centerY", 0) or 0),
+                "canvasOrder": int(best_btn.get("canvasOrder", 0) or 0),
+                "onScreen": bool(best_btn.get("onScreen", True)),
                 "interactable": bool(best_btn.get("interactable", True)),
             }
     return bound
@@ -366,13 +433,13 @@ def resolve_ui_graph(
             bound_buttons=_bind_ego_buttons(barrier_node, payload, graph),
         )
 
-    # 3. Panel precedence (prefer specific sub-panels over Lobby)
+    # 3. Panel precedence (prefer specific sub-panels over Drive and Lobby)
     panel_node = _lookup_node_from_candidates(
         panel_cands,
         _PANEL_TYPE_TO_NODE,
         graph,
         "panel_types",
-        deprioritize=frozenset({"Lobby"}),
+        deprioritize=("Drive", "Lobby"),
     )
     if panel_node is not None:
         return UiNodeMatch(
@@ -388,6 +455,12 @@ def resolve_ui_graph(
 
     # 4. Phase precedence
     phase_cands: list[str] = []
+    nav = payload.get("nav")
+    if isinstance(nav, dict):
+        for key in ("currentOpenPhase", "currentPhase"):
+            tok = _norm_token(nav.get(key))
+            if tok not in _IGNORED_ENUM_VALUES:
+                phase_cands.append(tok)
     for key in ("MAINUI_PHASE_TYPE", "mainUiPhaseType", "phaseType", "phase_type", "phase"):
         tok = _norm_token(payload.get(key))
         if tok not in _IGNORED_ENUM_VALUES:
@@ -403,6 +476,20 @@ def resolve_ui_graph(
             active_panels=tuple(panel_labels),
             active_popups=tuple(popup_labels),
             bound_buttons=_bind_ego_buttons(phase_node, payload, graph),
+        )
+
+    # 4b. Login scene check
+    scene_name = str(payload.get("scene", "") or "").strip()
+    if scene_name.lower() == "loginscene":
+        return UiNodeMatch(
+            node="Login",
+            confidence=0.9,
+            source="scene",
+            in_transition=False,
+            is_active_run_barrier=False,
+            active_panels=tuple(panel_labels),
+            active_popups=tuple(popup_labels),
+            bound_buttons=_bind_ego_buttons("Login", payload, graph),
         )
 
     # 5. Signature path fallback when graph is available

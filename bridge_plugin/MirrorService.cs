@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ChoiceEvent;
 using Dungeon.Map;
 using Dungeon.Mirror;
@@ -12,6 +13,47 @@ namespace LimbudBridge;
 
 internal sealed class MirrorService
 {
+    public byte[] SelectThemeJson(MirrorSelectThemeRequest request)
+    {
+        return JsonWriterHelpers.BuildJson(writer =>
+        {
+            writer.WriteStartObject();
+            try
+            {
+                var panel = UnityLookup.FindAny<global::MirrorDungeonSelectThemeUIPanel>();
+                var panelActive = UnityLookup.IsUnityAlive(panel) &&
+                                  UnityLookup.IsUnityAlive(panel!.gameObject) &&
+                                  panel.gameObject.activeInHierarchy &&
+                                  (panel.cg_main == null || panel.cg_main.alpha > 0.05f);
+
+                if (!panelActive)
+                {
+                    writer.WriteBoolean("ok", false);
+                    writer.WriteNumber("index", request.Index);
+                    writer.WriteNumber("themeId", request.ThemeId);
+                    writer.WriteString("reason", "MirrorDungeonSelectThemeUIPanel is not active");
+                    writer.WriteEndObject();
+                    return;
+                }
+
+                panel!.Confirm(request.Index, request.ThemeId);
+                writer.WriteBoolean("ok", true);
+                writer.WriteNumber("index", request.Index);
+                writer.WriteNumber("themeId", request.ThemeId);
+                writer.WriteString("reason", string.Empty);
+            }
+            catch (Exception ex)
+            {
+                writer.WriteBoolean("ok", false);
+                writer.WriteNumber("index", request.Index);
+                writer.WriteNumber("themeId", request.ThemeId);
+                writer.WriteString("reason", ex.Message);
+            }
+
+            writer.WriteEndObject();
+        }, initialCapacity: 256, indented: false);
+    }
+
     public byte[] CaptureMirrorStateJson()
     {
         return JsonWriterHelpers.BuildJson(writer =>
@@ -54,11 +96,13 @@ internal sealed class MirrorService
                 }
 
                 writer.WriteBoolean("available", true);
-                var isRunning = hasSave && !saveData!.IsEndDungeon;
+                var isRunning = hasSave && saveData!.DungeonId > 0 && !saveData.IsEndDungeon;
                 writer.WriteBoolean("isRunning", isRunning);
 
+                var processType = global::MIRROR_DUNGEON_PROCESS_TYPES.None;
                 if (hasSave)
                 {
+                    try { processType = saveData!.GetStatus(); } catch { }
                     WriteSaveCore(writer, saveData!);
                     WriteOwnedGifts(writer, saveData!);
                     WritePartyUnits(writer, saveData!);
@@ -101,7 +145,7 @@ internal sealed class MirrorService
                     writer.WriteEndArray();
                 }
 
-                WriteThemeSelection(writer, saveData, themePanel);
+                WriteThemeSelection(writer, saveData, themePanel, processType);
                 WriteShopState(writer, saveData, shopController);
                 WriteChoiceEventState(writer, choiceController);
                 WriteBattleRewardPopup(writer, battleRewardPopup);
@@ -395,10 +439,29 @@ internal sealed class MirrorService
         writer.WriteEndArray();
     }
 
+    private static int ParseRefreshCountText(string? rawText)
+    {
+        if (string.IsNullOrWhiteSpace(rawText))
+        {
+            return 0;
+        }
+
+        var clean = Regex.Replace(rawText, "<[^>]+>", string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(clean))
+        {
+            return 0;
+        }
+
+        var slash = clean.IndexOf('/');
+        var head = slash >= 0 ? clean.Substring(0, slash) : clean;
+        return int.TryParse(head.Trim(), out var parsed) && parsed >= 0 ? parsed : 0;
+    }
+
     private static void WriteThemeSelection(
         Utf8JsonWriter writer,
         global::UserMirrorDungeonSaveData? saveData,
-        global::MirrorDungeonSelectThemeUIPanel? panel)
+        global::MirrorDungeonSelectThemeUIPanel? panel,
+        global::MIRROR_DUNGEON_PROCESS_TYPES processType)
     {
         writer.WriteStartObject("themeSelection");
         try
@@ -409,24 +472,79 @@ internal sealed class MirrorService
                               (panel.cg_main == null || panel.cg_main.alpha > 0.05f);
             var selectData = saveData?.currentInfo?.GetSelectThemeData();
             var isWaiting = selectData != null && selectData.IsWaiting();
+            var themeActive = panelActive || (isWaiting && processType == global::MIRROR_DUNGEON_PROCESS_TYPES.SelectThemeOfFloor);
 
-            writer.WriteBoolean("active", panelActive || isWaiting);
+            writer.WriteBoolean("active", themeActive);
             writer.WriteBoolean("panelActive", panelActive);
             writer.WriteNumber("reloadCount", selectData?._reloadCount ?? 0);
 
             var freeRefreshesLeft = 0;
-            if (panelActive && UnityLookup.IsUnityAlive(panel!.tmp_refreshCount))
+            var viewDifficulty = string.Empty;
+            if (panelActive)
             {
-                var txt = panel.tmp_refreshCount.text;
-                if (!string.IsNullOrWhiteSpace(txt))
+                var hasRecreateableInfo = false;
+                var isRecreateable = true;
+                var modelObj = UnityLookup.TryGetMember(panel, "_model") ??
+                               UnityLookup.TryGetMember(panel, "_data") ??
+                               panel!._data;
+                if (modelObj != null)
                 {
-                    var slash = txt.IndexOf('/');
-                    var head = slash >= 0 ? txt.Substring(0, slash) : txt;
-                    int.TryParse(head.Trim(), out freeRefreshesLeft);
+                    var recFlag = UnityLookup.TryInvoke(modelObj, "IsRecreateable");
+                    if (recFlag is bool b)
+                    {
+                        hasRecreateableInfo = true;
+                        isRecreateable = b;
+                    }
+
+                    var vdObj = UnityLookup.TryInvoke(modelObj, "GetViewDifficulty") ??
+                                UnityLookup.TryGetMember(modelObj, "_viewDifficulty");
+                    if (vdObj != null)
+                    {
+                        viewDifficulty = vdObj.ToString() ?? string.Empty;
+                    }
+
+                    var recTextObj = UnityLookup.TryInvoke(modelObj, "GetRecreateableText");
+                    if (recTextObj is string recText && !string.IsNullOrWhiteSpace(recText))
+                    {
+                        freeRefreshesLeft = ParseRefreshCountText(recText);
+                    }
+
+                    if (freeRefreshesLeft == 0 && isRecreateable)
+                    {
+                        var recreateObj = UnityLookup.TryGetMember(modelObj, "_recreate");
+                        if (recreateObj != null)
+                        {
+                            var curObj = UnityLookup.TryInvoke(recreateObj, "GetCurrentCount");
+                            var totalObj = UnityLookup.TryInvoke(recreateObj, "GetTotalCount");
+                            if (curObj is int curCount && totalObj is int totalCount)
+                            {
+                                freeRefreshesLeft = curCount > 0 ? curCount : Math.Max(0, totalCount - curCount);
+                            }
+                            else if (curObj is int c && c > 0)
+                            {
+                                freeRefreshesLeft = c;
+                            }
+                        }
+                    }
+                }
+
+                if (UnityLookup.IsUnityAlive(panel!.tmp_refreshCount))
+                {
+                    var textParsed = ParseRefreshCountText(panel.tmp_refreshCount.text);
+                    if (!string.IsNullOrWhiteSpace(panel.tmp_refreshCount.text))
+                    {
+                        freeRefreshesLeft = textParsed;
+                    }
+                }
+
+                if (hasRecreateableInfo && !isRecreateable)
+                {
+                    freeRefreshesLeft = 0;
                 }
             }
 
             writer.WriteNumber("freeRefreshesLeft", freeRefreshesLeft);
+            writer.WriteString("viewDifficulty", viewDifficulty);
             writer.WriteString(
                 "refreshButtonPath",
                 panelActive && UnityLookup.IsUnityAlive(panel!.btn_refresh)

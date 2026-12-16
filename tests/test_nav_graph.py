@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from limbud_assist.bridge import BridgeBusyError
 from limbud_assist.nav import (
     ACTIVE_RUN_BARRIER_NODES,
     NavEdge,
@@ -289,3 +290,179 @@ def test_screen_navigator_lifecycle_barriers_unwind_retries_and_unreachable() ->
     res_coord = coord_nav2.step_toward("CoordTarget")
     assert res_coord.status == NavStatus.STEPPED
     coord_client.click.assert_called_once_with(123, 456)
+
+
+def test_live_failure_classes_unitask_fade_side_notice_formation_and_dungeon_id() -> None:
+    graph = NavigationGraph.load_default()
+
+    # 1. UniTaskFadeEffectUIPanel stays isOpened=True permanently -> must NOT trigger Transition
+    unitask_payload = {
+        "scene": "MainUIScene",
+        "nav": {
+            "available": True,
+            "currentPhase": "LOBBY",
+            "currentOpenPhase": "LOBBY",
+            "inTransition": False,
+            "openPanels": ["MAINLOBBYUIPANEL"],
+            "openPopups": [],
+        },
+        "activePanels": [
+            {"kind": "UIPanel", "typeName": "UniTaskFadeEffectUIPanel", "panelType": "NONE", "isOpened": True},
+            {"kind": "UIPopup", "typeName": "SideNoticePopup", "popupType": "SIDE_NOTICE", "isOpened": True},
+        ],
+    }
+    res = resolve_ui_graph(unitask_payload, graph=graph)
+    assert res.in_transition is False
+    assert res.node == "Lobby"
+
+    # 2. Exact FadeEffectUIPanel with isOpened=True DOES trigger Transition
+    fade_res = resolve_ui_graph(
+        {"activePanels": [{"kind": "UIPanel", "typeName": "FadeEffectUIPanel", "isOpened": True}]},
+        graph=graph,
+    )
+    assert fade_res.in_transition is True
+    assert fade_res.node == "Transition"
+
+    # 3. Non-MD FORMATION resolves to Sinners (non-barrier), and dungeonId=-1 never triggers MD barrier
+    sinners_res = resolve_ui_graph(
+        {
+            "nav": {
+                "currentPhase": "PERSONALITY",
+                "currentOpenPhase": "PERSONALITY",
+                "inTransition": False,
+                "openPanels": ["FORMATION", "MAINLOBBYUIPANEL"],
+                "openPopups": [],
+            }
+        },
+        mirror_payload={
+            "available": True,
+            "isRunning": True,  # simulate legacy stale flag with dungeonId=-1
+            "dungeonId": -1,
+            "themeSelection": {"active": True, "panelActive": False},
+        },
+        graph=graph,
+    )
+    assert sinners_res.node == "Sinners"
+    assert sinners_res.is_active_run_barrier is False
+
+    # 4. Panel precedence: MirrorDungeonEntrance beats Drive and Lobby regardless of order
+    entrance_res = resolve_ui_graph(
+        {
+            "nav": {
+                "openPanels": [
+                    "MIRRORDUNGEONENTRANCESCROLLUIPANEL",
+                    "CHAPTERSELECTIONUIPANEL",
+                    "MAINLOBBYUIPANEL",
+                ],
+                "openPopups": [],
+            }
+        },
+        mirror_payload={"available": True, "isRunning": False, "dungeonId": -1},
+        graph=graph,
+    )
+    assert entrance_res.node == "MirrorDungeonEntrance"
+
+    drive_res = resolve_ui_graph(
+        {"nav": {"openPanels": ["CHAPTERSELECTIONUIPANEL", "MAINLOBBYUIPANEL"]}},
+        graph=graph,
+    )
+    assert drive_res.node == "Drive"
+
+    # 5. LoginScene resolves to Login, and AskSettingsPopup beats LoginScene
+    assert resolve_ui_graph({"scene": "LoginScene"}, graph=graph).node == "Login"
+    assert (
+        resolve_ui_graph(
+            {"scene": "LoginScene", "nav": {"openPopups": ["ASK_SETTINGS"]}},
+            graph=graph,
+        ).node
+        == "AskSettingsPopup"
+    )
+
+    # 6. EventHub dynamic EVENT_*_MAIN and Luxcavation REWARD_DUNGEON
+    assert (
+        resolve_ui_graph({"nav": {"openPanels": ["EVENT_CULTIVATION_MAIN"]}}, graph=graph).node
+        == "EventHub"
+    )
+    assert (
+        resolve_ui_graph({"nav": {"openPanels": ["EVENT_WINTER_MAIN"]}}, graph=graph).node
+        == "EventHub"
+    )
+    assert (
+        resolve_ui_graph({"nav": {"openPanels": ["REWARD_DUNGEON"]}}, graph=graph).node
+        == "Luxcavation"
+    )
+
+    # 7. _bind_ego_buttons prefers onScreen=True and higher canvasOrder
+    bound_res = resolve_ui_graph(
+        {
+            "nav": {"openPanels": ["MAINLOBBYUIPANEL"]},
+            "buttons": [
+                {
+                    "path": "Offscreen/[Script]LowerMenuButtonSlot (2)",
+                    "name": "[Script]LowerMenuButtonSlot (2)",
+                    "text": "Drive",
+                    "centerX": 9999,
+                    "centerY": 9999,
+                    "canvasOrder": 100,
+                    "onScreen": False,
+                    "interactable": True,
+                },
+                {
+                    "path": "MainUI/[Script]LowerMenuButtonSlot (2)",
+                    "name": "[Script]LowerMenuButtonSlot (2)",
+                    "text": "Drive",
+                    "centerX": 700,
+                    "centerY": 90,
+                    "canvasOrder": 10,
+                    "onScreen": True,
+                    "interactable": True,
+                },
+            ],
+        },
+        graph=graph,
+    )
+    assert bound_res.node == "Lobby"
+    assert bound_res.bound_buttons["Drive"]["centerX"] == 700
+    assert bound_res.bound_buttons["Drive"]["onScreen"] is True
+    assert bound_res.bound_buttons["Drive"]["canvasOrder"] == 10
+
+
+def test_navigator_handles_503_busy_and_passes_target_coords() -> None:
+    graph = NavigationGraph.load_default()
+    client = MagicMock()
+    client.get_ui.side_effect = BridgeBusyError("HTTP 503 timeout")
+    nav = ScreenNavigator(graph, client)
+
+    busy_res = nav.step_toward("Lobby")
+    assert busy_res.status == NavStatus.WAIT
+    assert busy_res.current_node == "Transition"
+
+    client.get_ui.side_effect = None
+    client.get_ui.return_value = {
+        "nav": {"openPanels": ["MAINLOBBYUIPANEL"]},
+        "buttons": [
+            {
+                "path": "MainUI/[Script]LowerMenuButtonSlot (2)",
+                "name": "[Script]LowerMenuButtonSlot (2)",
+                "text": "Drive",
+                "centerX": 640,
+                "centerY": 88,
+                "canvasOrder": 5,
+                "onScreen": True,
+                "interactable": True,
+            }
+        ],
+    }
+    client.get_mirror_state.return_value = {"available": False, "isRunning": False}
+    client.click_button.return_value = {"ok": True}
+
+    step_res = nav.step_toward("Drive")
+    assert step_res.status == NavStatus.STEPPED
+    client.click_button.assert_called_once_with(
+        path="[Script]LowerMenuButtonSlot (2)",
+        text="Drive",
+        fallback_x=640,
+        fallback_y=88,
+        target_x=640,
+        target_y=88,
+    )

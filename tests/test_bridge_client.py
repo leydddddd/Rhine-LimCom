@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from limbud_assist.bridge import (
+    BridgeBusyError,
     BridgeError,
     DirectBridgeClient,
     DryRunBridgeClient,
@@ -316,6 +317,81 @@ def test_dry_run_client_forwards_reads_and_blocks_all_posts() -> None:
         with pytest.raises(SpeedHackTrippedError):
             dry.assert_actk_safe(tripped_health)
         assert all(method == "GET" for method, _, _ in recorded)
+    finally:
+        dry.close()
+        server.shutdown()
+        server.server_close()
+
+
+def test_bridge_busy_503_get_retries_and_select_mirror_theme() -> None:
+    attempts = {"ui": 0}
+    recorded: list[tuple[str, str, Any]] = []
+
+    class BusyHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def _send(self, code: int, payload: Any) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:  # noqa: N802
+            recorded.append(("GET", self.path, None))
+            if self.path == "/ui":
+                attempts["ui"] += 1
+                if attempts["ui"] < 3:
+                    self._send(503, {"status": "unavailable", "reason": "timeout"})
+                    return
+                self._send(200, {"available": True, "scene": "MainUIScene"})
+                return
+            self._send(503, {"status": "unavailable", "reason": "queue_full"})
+
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else None
+            recorded.append(("POST", self.path, body))
+            if self.path == "/ui/click_button":
+                self._send(503, {"status": "unavailable", "reason": "timeout"})
+                return
+            if self.path == "/mirror/select_theme":
+                self._send(200, {"ok": True, "index": body["index"], "themeId": body["themeId"]})
+                return
+            self._send(200, {"ok": True})
+
+    server = _ReusableThreadingHTTPServer(("127.0.0.1", 0), BusyHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    client = DirectBridgeClient(base_url=f"http://{host}:{port}", timeout=2.0, retry_503_delay_sec=0.0)
+    dry = DryRunBridgeClient(inner=client)
+    try:
+        # GET /ui succeeds on 3rd attempt after two 503 responses
+        ui = client.get_ui()
+        assert ui["scene"] == "MainUIScene"
+        assert attempts["ui"] == 3
+
+        # Persistent 503 on GET raises BridgeBusyError after retries
+        with pytest.raises(BridgeBusyError):
+            client.get_mirror_state()
+
+        # POST 503 does not retry and raises BridgeBusyError immediately
+        post_before = len([r for r in recorded if r[0] == "POST"])
+        with pytest.raises(BridgeBusyError):
+            client.click_button(path="X", target_x=10, target_y=20)
+        post_after = len([r for r in recorded if r[0] == "POST"])
+        assert post_after - post_before == 1
+        assert recorded[-1][2] == {"path": "X", "text": "", "fallbackX": 0, "fallbackY": 0, "targetX": 10, "targetY": 20}
+
+        # POST /mirror/select_theme works on Direct and logs on DryRun
+        res_theme = client.select_mirror_theme(2, 502)
+        assert res_theme == {"ok": True, "index": 2, "themeId": 502}
+        dry_theme = dry.select_mirror_theme(1, 501)
+        assert dry_theme["ok"] is True and dry_theme["dry_run"] is True
     finally:
         dry.close()
         server.shutdown()

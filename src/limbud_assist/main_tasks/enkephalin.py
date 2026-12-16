@@ -48,8 +48,23 @@ class EnkephalinRunner:
         if convertible <= 0:
             return 0
 
+        open_path = "MainUIScene/EnkephalinBar/_btnModule"
+        if hasattr(self.client, "get_ui"):
+            try:
+                ui = self.client.get_ui()
+            except BridgeError:
+                ui = None
+            if isinstance(ui, dict):
+                for btn in ui.get("buttons") or ():
+                    if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                        continue
+                    bpath = str(btn.get("path", "") or "")
+                    if "[button]stamina" in bpath.lower():
+                        open_path = bpath
+                        break
+
         self.client.click_button(
-            path="MainUIScene/EnkephalinBar/_btnModule",
+            path=open_path,
             text="PurchaseEnkephalinModulePopup",
         )
         for _ in range(convertible - 1):

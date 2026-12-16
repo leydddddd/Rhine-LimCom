@@ -6,7 +6,7 @@ from collections.abc import Callable
 import time
 from typing import Any
 
-from limbud_assist.bridge.client import BridgeError, SpeedHackTrippedError
+from limbud_assist.bridge.client import BridgeBusyError, BridgeError, SpeedHackTrippedError
 from limbud_assist.config import AppConfig, TeamProfile
 from limbud_assist.logging_setup import AssistLogger
 from limbud_assist.masterdb.loader import MasterDB
@@ -22,6 +22,9 @@ from limbud_assist.mirror.policies import (
     evaluate_clash_guard,
 )
 from limbud_assist.mirror.shop import plan_shop_action
+from limbud_assist.nav.graph import NavigationGraph, ResolvedLocation
+from limbud_assist.nav.navigator import NavStatus, ScreenNavigator
+from limbud_assist.nav.ui_graph import resolve_ui_graph
 
 MIRROR_DUNGEON_PROCESS_TYPES: dict[int, str] = {
     1: "SelectStartEgoGiftAsCategory",
@@ -83,7 +86,13 @@ def _extract_int_list(raw: Any) -> list[int]:
 
 def _normalize_process_type(raw: Any) -> int:
     if isinstance(raw, dict):
-        raw = raw.get("type", raw.get("processType", raw.get("process_type", raw.get("id", 0))))
+        raw = raw.get(
+            "type",
+            raw.get(
+                "rewardType",
+                raw.get("reward_type", raw.get("processType", raw.get("process_type", raw.get("id", 0)))),
+            ),
+        )
     if isinstance(raw, int) and not isinstance(raw, bool):
         return raw if raw in MIRROR_DUNGEON_PROCESS_TYPES else 0
     if isinstance(raw, str):
@@ -260,6 +269,7 @@ class MirrorDungeonRunner:
         poll_interval_sec: float = 0.2,
         max_steps: int = 1000,
         stall_limit: int = 12,
+        navigator: ScreenNavigator | None = None,
     ) -> None:
         self.cfg = cfg
         self.client = client
@@ -271,7 +281,76 @@ class MirrorDungeonRunner:
         self.poll_interval_sec = max(0.0, float(poll_interval_sec))
         self.max_steps = max(1, int(max_steps))
         self.stall_limit = max(2, int(stall_limit))
+        self.navigator = navigator
+        self._default_nav: ScreenNavigator | None = None
         self._last_status: str | None = None
+
+    def _get_navigator(self) -> ScreenNavigator:
+        if self.navigator is not None:
+            return self.navigator
+        if self._default_nav is None:
+            self._default_nav = ScreenNavigator(NavigationGraph.load_default(), self.client, self.logger)
+        return self._default_nav
+
+    def _resolve_ui_button_path(self, candidates: tuple[str, ...], fallback_path: str) -> str:
+        if not hasattr(self.client, "get_ui"):
+            return fallback_path
+        try:
+            ui = self.client.get_ui()
+        except BridgeError:
+            return fallback_path
+        if not isinstance(ui, dict):
+            return fallback_path
+        buttons = ui.get("buttons")
+        if not isinstance(buttons, list) or not buttons:
+            return fallback_path
+        for cand in candidates:
+            cand_low = cand.lower()
+            for btn in buttons:
+                if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                    continue
+                bpath = str(btn.get("path", "") or "").strip()
+                bname = str(btn.get("name", "") or "").strip()
+                if bpath and (cand_low in bpath.lower() or bname.lower() == cand_low):
+                    return bpath
+        return fallback_path
+
+    def _ensure_at_entrance(self, mirror: dict[str, Any]) -> str:
+        """Use ScreenNavigator to reach MirrorDungeonEntrance when outside an active run.
+
+        Returns 'ready' when already at entrance, unknown, or inside an active-run barrier;
+        'stepped' or 'wait' when a navigation action or wait occurred.
+        """
+        if not hasattr(self.client, "get_ui"):
+            return "ready"
+        ui_payload = self.client.get_ui()
+        if not isinstance(ui_payload, dict):
+            return "ready"
+        nav = self._get_navigator()
+        match = resolve_ui_graph(ui_payload, mirror, graph=nav.graph)
+        if match.node in ("MirrorDungeonEntrance", "Unknown"):
+            return "ready"
+        if match.is_active_run_barrier:
+            return "ready"
+
+        loc = ResolvedLocation(
+            node=match.node,
+            confidence=match.confidence,
+            source=match.source,
+            in_transition=match.in_transition,
+            is_active_run_barrier=match.is_active_run_barrier,
+            matched_signatures=match.matched_signatures,
+            active_panels=match.active_panels,
+            active_popups=match.active_popups,
+            available_edges=nav.graph.outgoing(match.node),
+            details={"bound_buttons": match.bound_buttons},
+        )
+        res = nav.step_toward("MirrorDungeonEntrance", location=loc)
+        if res.status == NavStatus.WAIT:
+            return "wait"
+        if res.status == NavStatus.STEPPED:
+            return "stepped"
+        return "ready"
 
     def _emit_status(self, status: str) -> None:
         if self.on_status is not None and status != self._last_status:
@@ -331,17 +410,29 @@ class MirrorDungeonRunner:
                 for bid in chosen:
                     self.client.click_button(path=f"SelectStartBonusPanel/Buff_{bid}", text=str(bid))
                 self.logger.info("MD", f"Selected start buffs: {chosen}")
-            self.client.click_button(path="SelectStartBonusPanel/_btnConfirm", text="Confirm")
+            confirm_path = self._resolve_ui_button_path(
+                ("Prefab_MirrorDungeonStartBuffCardUIPanel(Clone)/[Button]Confirm", "[Button]Confirm"),
+                "SelectStartBonusPanel/_btnConfirm",
+            )
+            self.client.click_button(path=confirm_path, text="Confirm")
             return None
 
         if proc == 2:
             self._emit_status("MD FORMATION")
             self.logger.info("MD", f"Selecting formation #{team.formation_id} ({team.name}).")
+            team_path = self._resolve_ui_button_path(
+                (f"[Toggle]TeamToggle ({team.formation_id})", f"Formation_{team.formation_id}"),
+                f"MirrorDungeonSelectCharacterUI/Formation_{team.formation_id}",
+            )
             self.client.click_button(
-                path=f"MirrorDungeonSelectCharacterUI/Formation_{team.formation_id}",
+                path=team_path,
                 text=team.name,
             )
-            self.client.click_button(path="MirrorDungeonSelectCharacterUI/_btnConfirm", text="Confirm")
+            start_path = self._resolve_ui_button_path(
+                ("[Script]EnterManager/[Button]StartBattle", "[Button]StartBattle", "[Button]Confirm"),
+                "MirrorDungeonSelectCharacterUI/_btnConfirm",
+            )
+            self.client.click_button(path=start_path, text="Confirm")
             return None
 
         if proc == 1:
@@ -378,21 +469,37 @@ class MirrorDungeonRunner:
                 return "completed"
 
             self._emit_status(f"MD F{floor} · THEME")
-            offered_themes = (
+            theme_sel = mirror.get("themeSelection") if isinstance(mirror.get("themeSelection"), dict) else {}
+            raw_themes = (
                 mirror.get("themePacks")
                 or mirror.get("theme_packs")
                 or mirror.get("selectThemeData")
                 or mirror.get("_selectThemeData")
+                or theme_sel.get("candidates")
                 or []
             )
+            target_diff = self.cfg.mirror.difficulty.strip().upper()
+            if isinstance(raw_themes, list) and raw_themes:
+                diff_matched = [
+                    p
+                    for p in raw_themes
+                    if isinstance(p, dict) and str(p.get("difficulty", "") or "").strip().upper() == target_diff
+                ]
+                offered_themes = diff_matched if diff_matched else raw_themes
+            else:
+                offered_themes = []
+
             free_refreshes = _extract_int(
                 mirror,
                 "freeThemeRefreshes",
                 "free_theme_refreshes",
                 "freeRefreshesLeft",
                 "free_refreshes_left",
-                default=0,
+                default=-1,
             )
+            if free_refreshes < 0:
+                free_refreshes = _extract_int(theme_sel, "freeRefreshesLeft", "free_refreshes_left", default=0)
+
             owned = _extract_owned_gift_ids(mirror)
             threshold = (
                 self.cfg.mirror.theme_preferred_threshold
@@ -412,53 +519,111 @@ class MirrorDungeonRunner:
             )
             self.logger.info("MD", decision["reason"])
             if decision["action"] == "refresh":
-                self.client.click_button(path="MirrorDungeonSelectThemeUIPanel/btn_refresh", text="Refresh")
+                refresh_path = (
+                    _extract_str(theme_sel, "refreshButtonPath", "refresh_button_path")
+                    or "MirrorDungeonSelectThemeUIPanel/btn_refresh"
+                )
+                self.client.click_button(path=refresh_path, text="Refresh")
             else:
                 tid = decision.get("theme_id")
                 idx = decision.get("index")
-                self.client.click_button(
-                    path=f"MirrorDungeonSelectThemeUIPanel/Theme_{tid}",
-                    text=f"Theme_{idx}",
+                chosen_cand = (
+                    offered_themes[idx]
+                    if isinstance(idx, int) and 0 <= idx < len(offered_themes) and isinstance(offered_themes[idx], dict)
+                    else {}
                 )
-                self.client.click_button(path="MirrorDungeonSelectThemeUIPanel/_btnConfirm", text="Confirm")
+                pool_idx_or_index = _extract_int(chosen_cand, "poolIdx", "pool_idx", "index", default=idx or 0)
+                if hasattr(self.client, "select_mirror_theme") and tid is not None:
+                    self.client.select_mirror_theme(pool_idx_or_index, int(tid))
+                else:
+                    self.client.click_button(
+                        path=f"MirrorDungeonSelectThemeUIPanel/Theme_{tid}",
+                        text=f"Theme_{idx}",
+                    )
+                    self.client.click_button(path="MirrorDungeonSelectThemeUIPanel/_btnConfirm", text="Confirm")
             return None
 
         if proc == 6:
             self._emit_status(f"MD F{floor} · REWARD")
-            cards = mirror.get("rewardCards") or mirror.get("reward_cards") or mirror.get("battleRewards") or []
+            br_popup = mirror.get("battleRewardPopup") if isinstance(mirror.get("battleRewardPopup"), dict) else {}
+            cards = (
+                mirror.get("rewardCards")
+                or mirror.get("reward_cards")
+                or mirror.get("battleRewards")
+                or br_popup.get("cards")
+                or []
+            )
             card_idx = choose_battle_reward_card(cards, self.cfg.mirror.reward_card_priority)
+            chosen_card = (
+                cards[card_idx]
+                if isinstance(cards, list) and 0 <= card_idx < len(cards) and isinstance(cards[card_idx], dict)
+                else {}
+            )
+            card_path = (
+                _extract_str(chosen_card, "buttonPath", "button_path")
+                or f"MirrorDungeonBattleRewardPopup/Card_{card_idx}"
+            )
             self.logger.info("MD", f"Selected battle reward card index {card_idx}.")
-            self.client.click_button(path=f"MirrorDungeonBattleRewardPopup/Card_{card_idx}", text=f"Card_{card_idx}")
+            self.client.click_button(path=card_path, text=f"Card_{card_idx}")
             self.client.click_button(path="MirrorDungeonBattleRewardPopup/_btnConfirm", text="Confirm")
             return None
 
         if proc in (4, 13):
             self._emit_status(f"MD F{floor} · GIFT")
+            ego_sel = mirror.get("egoGiftSelect") if isinstance(mirror.get("egoGiftSelect"), dict) else {}
             offered = _extract_offered_gift_ids(mirror)
+            gift_btn_paths: dict[int, str] = {}
+            ego_items = ego_sel.get("items")
+            if isinstance(ego_items, list):
+                for item in ego_items:
+                    if not isinstance(item, dict):
+                        continue
+                    gid = _extract_int(item, "egoGiftId", "giftId", "gift_id", "id", default=0)
+                    bpath = _extract_str(item, "buttonPath", "button_path")
+                    if gid > 0:
+                        if not offered or gid not in offered:
+                            if not _extract_offered_gift_ids(mirror):
+                                offered.append(gid)
+                        if bpath:
+                            gift_btn_paths[gid] = bpath
             owned = _extract_owned_gift_ids(mirror)
             chosen_gid = choose_ego_gift(
                 offered, team.primary_archetype, owned, self.db, self.cfg.mirror.avoid_white_gossypium
             )
             self.logger.info("MD", f"Selected stage EGO gift #{chosen_gid}.")
-            self.client.click_button(path=f"SelectEgoGiftPanel/Gift_{chosen_gid}", text=str(chosen_gid))
+            self.client.click_button(
+                path=gift_btn_paths.get(chosen_gid, f"SelectEgoGiftPanel/Gift_{chosen_gid}"),
+                text=str(chosen_gid),
+            )
             self.client.click_button(path="SelectEgoGiftPanel/_btnConfirm", text="Confirm")
             return None
 
         if proc == 5:
             self._emit_status(f"MD F{floor} · TRIAL")
+            ego_sel = mirror.get("egoGiftSelect") if isinstance(mirror.get("egoGiftSelect"), dict) else {}
             pairs = (
                 mirror.get("mountingTrials")
                 or mirror.get("mounting_trials")
                 or mirror.get("pairs")
                 or mirror.get("rewardPairs")
+                or ego_sel.get("items")
                 or []
             )
             owned = _extract_owned_gift_ids(mirror)
             pair_idx = choose_mounting_trial(
                 pairs, team.primary_archetype, owned, self.db, self.cfg.mirror.avoid_white_gossypium
             )
+            chosen_pair = (
+                pairs[pair_idx]
+                if isinstance(pairs, list) and 0 <= pair_idx < len(pairs) and isinstance(pairs[pair_idx], dict)
+                else {}
+            )
+            pair_path = (
+                _extract_str(chosen_pair, "buttonPath", "button_path")
+                or f"SelectEgoGiftWithEnemyBuffPanel/Pair_{pair_idx}"
+            )
             self.logger.info("MD", f"Selected Mounting Trial pair index {pair_idx}.")
-            self.client.click_button(path=f"SelectEgoGiftWithEnemyBuffPanel/Pair_{pair_idx}", text=f"Pair_{pair_idx}")
+            self.client.click_button(path=pair_path, text=f"Pair_{pair_idx}")
             self.client.click_button(path="SelectEgoGiftWithEnemyBuffPanel/_btnConfirm", text="Confirm")
             return None
 
@@ -555,7 +720,13 @@ class MirrorDungeonRunner:
 
     def _handle_event(self, mirror: dict[str, Any], floor: int) -> None:
         self._emit_status(f"MD F{floor} · EVENT")
-        event_data = mirror.get("event") if isinstance(mirror.get("event"), dict) else mirror
+        choice_ev = mirror.get("choiceEvent")
+        if isinstance(choice_ev, dict) and choice_ev.get("active") is True:
+            event_data = choice_ev
+        elif isinstance(mirror.get("event"), dict):
+            event_data = mirror["event"]
+        else:
+            event_data = mirror
         event_id = _extract_int(event_data, "eventId", "event_id", "id", default=0)
         options = event_data.get("options") or event_data.get("choices") or []
         sin_scores = _extract_sin_scores(mirror)
@@ -566,8 +737,14 @@ class MirrorDungeonRunner:
             self.db,
             self.cfg.mirror.avoid_white_gossypium,
         )
+        chosen_opt = (
+            options[opt_idx]
+            if isinstance(options, list) and 0 <= opt_idx < len(options) and isinstance(options[opt_idx], dict)
+            else {}
+        )
+        opt_path = _extract_str(chosen_opt, "buttonPath", "button_path") or f"ChoiceEventController/Option_{opt_idx}"
         self.logger.info("Event", f"Event #{event_id}: choosing option {opt_idx}.")
-        self.client.click_button(path=f"ChoiceEventController/Option_{opt_idx}", text=f"Option_{opt_idx}")
+        self.client.click_button(path=opt_path, text=f"Option_{opt_idx}")
         self.client.click_button(path="ChoiceEventController/_btnProceed", text="Proceed")
 
     def _handle_battle(self, team: TeamProfile, floor: int) -> str | None:
@@ -648,17 +825,41 @@ class MirrorDungeonRunner:
             if self._wait_if_paused():
                 return "stopped"
 
-            self.client.assert_actk_safe()
-            mirror = self.client.get_mirror_state()
+            try:
+                self.client.assert_actk_safe()
+                mirror = self.client.get_mirror_state()
+            except BridgeBusyError:
+                if self.poll_interval_sec > 0.0:
+                    time.sleep(self.poll_interval_sec)
+                continue
 
-            floor = _extract_int(mirror, "floor", "floorNumber", "floor_number", default=1)
+            floor = _extract_int(mirror, "currentFloor", "floor", "floorNumber", "floor_number", default=1)
             cost = _extract_int(mirror, "cost", "_Cost", "currency", default=0)
             phase = _extract_str(mirror, "phase", "state", "screen", default="").upper()
             active_panel = _extract_str(mirror, "activePanel", "active_panel", "panel", default="")
+            dungeon_id = _extract_int(mirror, "dungeonId", "dungeon_id", default=1)
             is_running = mirror.get("isRunning", mirror.get("is_running"))
+            if dungeon_id == -1:
+                is_running = False
             is_cleared = bool(mirror.get("isCleared", mirror.get("is_cleared", False)))
             is_defeated = bool(mirror.get("isDefeated", mirror.get("is_defeated", False)))
             remain_events = _extract_remain_events(mirror)
+            if not remain_events:
+                ego_sel = mirror.get("egoGiftSelect")
+                br_popup = mirror.get("battleRewardPopup")
+                theme_sel = mirror.get("themeSelection")
+                if isinstance(ego_sel, dict) and ego_sel.get("active"):
+                    remain_events = [5 if ego_sel.get("isMountingTrial") else 4]
+                elif isinstance(br_popup, dict) and br_popup.get("active"):
+                    remain_events = [6]
+                elif (
+                    isinstance(theme_sel, dict)
+                    and theme_sel.get("active")
+                    and theme_sel.get("panelActive") is not False
+                    and (dungeon_id != -1 or theme_sel.get("panelActive") is True)
+                ):
+                    remain_events = [3]
+
             current_node_id = _extract_int(mirror, "currentNodeId", "current_node_id", "currentNode", default=-1)
 
             # 1. Defeat
@@ -689,6 +890,15 @@ class MirrorDungeonRunner:
                 if run_entered and is_running is False and not remain_events:
                     self._emit_status("MD COMPLETE")
                     return "completed"
+                if not run_entered:
+                    try:
+                        nav_state = self._ensure_at_entrance(mirror)
+                    except BridgeBusyError:
+                        nav_state = "wait"
+                    if nav_state != "ready":
+                        if self.poll_interval_sec > 0.0:
+                            time.sleep(self.poll_interval_sec)
+                        continue
                 self._emit_status("MD ENTRANCE")
                 diff = self.cfg.mirror.difficulty.strip().lower()
                 diff_btn = "btn_hard" if diff == "hard" else "btn_normal"
@@ -701,8 +911,12 @@ class MirrorDungeonRunner:
                     path=f"MirrorDungeonEntranceScrollUIPanel/WeeklyBonus_{bonus_mode}",
                     text=bonus_mode,
                 )
+                enter_path = self._resolve_ui_button_path(
+                    ("MirrorDungeonEntranceScrollUIPanel/button_enter", "button_enter"),
+                    "MirrorDungeonEntranceScrollUIPanel/button_enter",
+                )
                 self.client.click_button(
-                    path="MirrorDungeonEntranceScrollUIPanel/_btnEnter",
+                    path=enter_path,
                     text="Enter",
                 )
                 run_entered = True
@@ -760,26 +974,36 @@ class MirrorDungeonRunner:
                 stall_count = 0
                 last_fingerprint = None
 
+            choice_ev = mirror.get("choiceEvent")
+            choice_ev_active = isinstance(choice_ev, dict) and choice_ev.get("active") is True
+            raw_shop = mirror.get("shop")
+            shop_active = isinstance(raw_shop, dict) and raw_shop.get("active", True) is True
+
             # 7. Combat
             if is_battle_playback:
-                battle_res = self._handle_battle(team, floor)
+                try:
+                    battle_res = self._handle_battle(team, floor)
+                except BridgeBusyError:
+                    battle_res = None
                 if battle_res == "stopped":
                     return "stopped"
                 if battle_res == "defeat":
                     return "completed"
 
             # 8. Choice Event
-            elif phase in ("EVENT", "CHOICE_EVENT", "ABNORMALITY_CHOICE") or isinstance(mirror.get("event"), dict):
+            elif phase in ("EVENT", "CHOICE_EVENT", "ABNORMALITY_CHOICE") or choice_ev_active or isinstance(mirror.get("event"), dict):
                 self._handle_event(mirror, floor)
 
             # 9. Shop / Rest Stop
-            elif phase in ("SHOP", "MIRROR_SHOP", "REST_STOP") or isinstance(mirror.get("shop"), dict):
+            elif phase in ("SHOP", "MIRROR_SHOP", "REST_STOP") or shop_active:
                 self._handle_shop(mirror, team, floor, cost)
 
             # 10. DAG Floor Map
             else:
                 self._emit_status(f"MD F{floor} · MAP")
                 raw_nodes = mirror.get("nodes") or mirror.get("mapNodes") or []
+                if not raw_nodes and isinstance(mirror.get("map"), dict):
+                    raw_nodes = mirror["map"].get("nodes") or []
                 if not raw_nodes and isinstance(mirror.get("dungeonMap"), dict):
                     raw_nodes = mirror["dungeonMap"].get("nodes") or []
                 nodes, btn_paths = _parse_map_nodes(raw_nodes, floor)

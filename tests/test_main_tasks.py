@@ -314,3 +314,27 @@ def test_daily_routine_aborts_cleanly_on_actk_or_bridge_error() -> None:
     code_err = DailyRoutineRunner(cfg, client_err, MasterDB(), AssistLogger(), poll_interval_sec=0.0).run()
     assert code_err == 1
     assert client_err.reset_speed_calls >= 1
+
+
+def test_daily_routine_navigates_to_lobby_when_on_other_screen() -> None:
+    client = FakeMainClient(
+        account={"stamina": 40, "modules": 5, "claimableMailCount": 0, "achievementRedDot": False},
+        ui={"nav": {"openPanels": ["CHAPTERSELECTIONUIPANEL"]}},
+    )
+
+    # First get_ui() returns Drive, second returns Lobby
+    ui_steps = [
+        {"nav": {"openPanels": ["CHAPTERSELECTIONUIPANEL"]}},
+        {"nav": {"openPanels": ["MAINLOBBYUIPANEL"]}},
+    ]
+    client.get_ui = lambda: dict(ui_steps.pop(0) if len(ui_steps) > 1 else ui_steps[0])  # type: ignore[method-assign]
+
+    cfg = AppConfig(
+        enkephalin=EnkephalinConfig(convert_modules=True),
+        auto_claim=AutoClaimConfig(bp_missions=False, bp_rewards=False, mail=False, attendance=False, md_achievements=False),
+        daily=DailyRoutineConfig(run_enkephalin=True, run_luxcavation=False, run_mirror=False, run_auto_claim=False),
+    )
+
+    code = DailyRoutineRunner(cfg, client, MasterDB(), AssistLogger(), poll_interval_sec=0.0).run()
+    assert code == 0
+    assert ("[Button]Back", "Back") in client.clicks

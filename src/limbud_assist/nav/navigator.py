@@ -5,8 +5,10 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
+import inspect
 from typing import Any
 
+from limbud_assist.bridge.client import BridgeBusyError
 from limbud_assist.logging_setup import AssistLogger
 from limbud_assist.nav.graph import NavEdge, NavigationGraph, ResolvedLocation
 from limbud_assist.nav.ui_graph import resolve_ui_graph
@@ -141,12 +143,25 @@ class ScreenNavigator:
                 fy = int(bound_btn.get("centerY", 0) or 0)
 
         if btn_path or btn_text:
-            return self.client.click_button(
-                path=btn_path,
-                text=btn_text,
-                fallback_x=fx,
-                fallback_y=fy,
-            )
+            kwargs: dict[str, Any] = {
+                "path": btn_path,
+                "text": btn_text,
+                "fallback_x": fx,
+                "fallback_y": fy,
+            }
+            if fx > 0 or fy > 0:
+                try:
+                    sig = inspect.signature(self.client.click_button)
+                    has_var_kw = any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig.parameters.values()
+                    )
+                    if has_var_kw or ("target_x" in sig.parameters and "target_y" in sig.parameters):
+                        kwargs["target_x"] = fx
+                        kwargs["target_y"] = fy
+                except (TypeError, ValueError):
+                    pass
+            return self.client.click_button(**kwargs)
         if fx > 0 or fy > 0:
             return self.client.click(fx, fy)
         return None
@@ -162,7 +177,19 @@ class ScreenNavigator:
             if isinstance(target_nodes, str)
             else tuple(str(t) for t in target_nodes)
         )
-        loc = self.resolve_location() if location is None else location
+        if location is None:
+            try:
+                loc = self.resolve_location()
+            except BridgeBusyError as exc:
+                self._log("info", f"Bridge busy (503) during navigation poll; waiting ({exc}).")
+                return NavStepResult(
+                    status=NavStatus.WAIT,
+                    current_node="Transition",
+                    target_nodes=targets,
+                    message="Bridge busy (HTTP 503); waiting for scene/UI load.",
+                )
+        else:
+            loc = location
 
         # 1. Arrival
         if loc.node in targets:

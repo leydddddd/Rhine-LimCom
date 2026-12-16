@@ -96,9 +96,19 @@ class MirrorAchievementClaimer:
             clicks = 0
             self.logger.info("MD", "Achievement red-dot active; claiming Mirror Dungeon rewards.")
 
-            # 1. Open Achievement popup via _achievementBtn
+            initial_ui = self.client.get_ui() if hasattr(self.client, "get_ui") else None
+            open_path = "MirrorDungeonEntranceScrollUIPanel/_achievementBtn"
+            if isinstance(initial_ui, dict):
+                ach_btns = _find_ui_buttons(
+                    initial_ui,
+                    keywords=("_achievementbtn", "[button]achievement"),
+                )
+                if ach_btns:
+                    open_path = ach_btns[0]["path"]
+
+            # 1. Open Achievement popup
             self._safe_click_button(
-                path="MirrorDungeonEntranceScrollUIPanel/_achievementBtn",
+                path=open_path,
                 text="Achievements",
             )
             clicks += 1
@@ -138,8 +148,20 @@ class MirrorAchievementClaimer:
                 text="Confirm",
             )
             clicks += 1
+            close_path = "MirrordungeonAchievementUIPopup/_closeBtn"
+            if hasattr(self.client, "get_ui"):
+                close_ui = self.client.get_ui()
+                if isinstance(close_ui, dict):
+                    back_btns = _find_ui_buttons(
+                        close_ui,
+                        keywords=("mirrordungeonachievementuipopup/mainpanel", "[button]back"),
+                    )
+                    for btn in back_btns:
+                        if "mirrordungeonachievement" in btn["path"].lower():
+                            close_path = btn["path"]
+                            break
             self._safe_click_button(
-                path="MirrordungeonAchievementUIPopup/_closeBtn",
+                path=close_path,
                 text="Close",
             )
             clicks += 1

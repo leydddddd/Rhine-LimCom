@@ -180,6 +180,9 @@ internal sealed class LocalHttpServer
                 case "/mirror/state":
                     await HandleSimpleGetAsync(context, method, "/mirror/state", _mirrorService.CaptureMirrorStateJson).ConfigureAwait(false);
                     return;
+                case "/mirror/select_theme":
+                    await HandleMirrorSelectThemeAsync(context, method).ConfigureAwait(false);
+                    return;
                 case "/battle/state":
                     await HandleSimpleGetAsync(context, method, "/battle/state", _battleService.CaptureBattleStateJson).ConfigureAwait(false);
                     return;
@@ -372,6 +375,37 @@ internal sealed class LocalHttpServer
         var (ok, payload) = await TryDispatchAsync(
             context.Response,
             () => _uiDispatchService.ClickButtonJson(req)).ConfigureAwait(false);
+        if (ok && payload != null)
+        {
+            await WriteJsonAsync(context.Response, 200, payload).ConfigureAwait(false);
+        }
+    }
+
+    private async Task HandleMirrorSelectThemeAsync(HttpListenerContext context, string method)
+    {
+        if (!string.Equals(method, "POST", StringComparison.OrdinalIgnoreCase))
+        {
+            await WriteJsonAsync(context.Response, 405, SerializeSimpleStatus("method_not_allowed", "Only POST is supported on /mirror/select_theme.")).ConfigureAwait(false);
+            return;
+        }
+
+        var (tooLarge, body) = await ReadBoundedBodyAsync(context.Request, _shutdownCt).ConfigureAwait(false);
+        if (tooLarge)
+        {
+            context.Response.KeepAlive = false;
+            await WriteJsonAsync(context.Response, 400, SerializeSimpleStatus("bad_request", $"Request body exceeds {MaxRequestBodyBytes}-byte limit.")).ConfigureAwait(false);
+            return;
+        }
+
+        if (!TryParseMirrorSelectTheme(body, out var req, out var errorDetail))
+        {
+            await WriteJsonAsync(context.Response, 400, SerializeSimpleStatus("bad_request", errorDetail ?? "Invalid mirror/select_theme request.")).ConfigureAwait(false);
+            return;
+        }
+
+        var (ok, payload) = await TryDispatchAsync(
+            context.Response,
+            () => _mirrorService.SelectThemeJson(req)).ConfigureAwait(false);
         if (ok && payload != null)
         {
             await WriteJsonAsync(context.Response, 200, payload).ConfigureAwait(false);
@@ -647,6 +681,59 @@ internal sealed class LocalHttpServer
                 request.FallbackY = fy;
             }
 
+            if (root.TryGetProperty("targetX", out var txEl) && txEl.ValueKind != JsonValueKind.Null && txEl.TryGetInt32(out var tx))
+            {
+                request.TargetX = tx;
+            }
+
+            if (root.TryGetProperty("targetY", out var tyEl) && tyEl.ValueKind != JsonValueKind.Null && tyEl.TryGetInt32(out var ty))
+            {
+                request.TargetY = ty;
+            }
+
+            errorDetail = null;
+            return true;
+        }
+        catch (JsonException ex)
+        {
+            errorDetail = $"Invalid JSON body: {ex.Message}";
+            return false;
+        }
+    }
+
+    private static bool TryParseMirrorSelectTheme(byte[] body, out MirrorSelectThemeRequest request, out string? errorDetail)
+    {
+        request = new MirrorSelectThemeRequest();
+        if (body == null || body.Length == 0)
+        {
+            errorDetail = "Request body is empty; expected JSON object with integer 'index' and 'themeId'.";
+            return false;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                errorDetail = "JSON body must be an object.";
+                return false;
+            }
+
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("index", out var indexEl) || !indexEl.TryGetInt32(out var index))
+            {
+                errorDetail = "Missing or invalid integer 'index' property.";
+                return false;
+            }
+
+            if (!root.TryGetProperty("themeId", out var themeEl) || !themeEl.TryGetInt32(out var themeId))
+            {
+                errorDetail = "Missing or invalid integer 'themeId' property.";
+                return false;
+            }
+
+            request.Index = index;
+            request.ThemeId = themeId;
             errorDetail = null;
             return true;
         }
