@@ -2112,3 +2112,504 @@ def test_runner_respects_is_networking_and_in_transition_without_double_click_or
     assert not any("State stalled" in line for line in logs)
     start_clicks = [c for c in client.clicks if "StartBattle" in c[0]]
     assert start_clicks == [(start_battle_path, "To Battle!")]
+
+
+def test_map_reenters_uncleared_current_node_when_next_node_locked() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            auto_claim_achievements=False,
+            teams=[TeamProfile(formation_id=0, name="Burn Squad", primary_archetype="Burn")],
+        )
+    )
+    node_20101_path = "MirrorDungeonManager/Node_20101/[Button]Node"
+    node_20200_path = "MirrorDungeonManager/Node_20200/[Button]Node"
+    node_20202_path = "MirrorDungeonManager/Node_20202/[Button]Node"
+
+    class ResumeMapClient:
+        def __init__(self) -> None:
+            self.clicks: list[tuple[str, str]] = []
+            self._mirror_seq: list[dict[str, Any]] = [
+                # Case 1: explicit isInteractable flags (20101 open, 20200/20202 locked)
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 2,
+                    "currentNodeId": 20101,
+                    "map": {
+                        "nodes": [
+                            {
+                                "nodeId": 20101,
+                                "floor": 2,
+                                "sector": 1,
+                                "encounter": 2,
+                                "nextNodes": [20200, 20202],
+                                "buttonPath": node_20101_path,
+                                "centerX": 400,
+                                "centerY": 500,
+                                "isInteractable": True,
+                            },
+                            {
+                                "nodeId": 20200,
+                                "floor": 2,
+                                "sector": 2,
+                                "encounter": 3,
+                                "nextNodes": [],
+                                "buttonPath": node_20200_path,
+                                "centerX": 700,
+                                "centerY": 400,
+                                "isInteractable": False,
+                            },
+                            {
+                                "nodeId": 20202,
+                                "floor": 2,
+                                "sector": 2,
+                                "encounter": 2,
+                                "nextNodes": [],
+                                "buttonPath": node_20202_path,
+                                "centerX": 700,
+                                "centerY": 600,
+                                "isInteractable": False,
+                            },
+                        ]
+                    },
+                },
+                # Case 2: isInteractable omitted, but live UI only exposes 20101 [Button]Node as interactable
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 2,
+                    "currentNodeId": 20101,
+                    "map": {
+                        "nodes": [
+                            {
+                                "nodeId": 20101,
+                                "floor": 2,
+                                "sector": 1,
+                                "encounter": 2,
+                                "nextNodes": [20200],
+                                "buttonPath": node_20101_path,
+                                "centerX": 400,
+                                "centerY": 500,
+                            },
+                            {
+                                "nodeId": 20200,
+                                "floor": 2,
+                                "sector": 2,
+                                "encounter": 3,
+                                "nextNodes": [],
+                                "buttonPath": node_20200_path,
+                                "centerX": 700,
+                                "centerY": 400,
+                            },
+                        ]
+                    },
+                },
+                {"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True},
+            ]
+            self._ui_seq: list[dict[str, Any]] = [
+                {"scene": "MirrorDungeonScene", "buttons": []},
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [
+                        {
+                            "path": node_20101_path,
+                            "name": "[Button]Node",
+                            "text": "",
+                            "interactable": True,
+                            "centerX": 400,
+                            "centerY": 500,
+                        },
+                        {
+                            "path": node_20200_path,
+                            "name": "[Button]Node",
+                            "text": "",
+                            "interactable": False,
+                            "centerX": 700,
+                            "centerY": 400,
+                        },
+                    ],
+                },
+                {"scene": "MirrorDungeonScene", "buttons": []},
+            ]
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_ui(self) -> dict[str, Any]:
+            if len(self._ui_seq) > 1:
+                return dict(self._ui_seq.pop(0))
+            return dict(self._ui_seq[0])
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            if len(self._mirror_seq) > 1:
+                return dict(self._mirror_seq.pop(0))
+            return dict(self._mirror_seq[0])
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    client = ResumeMapClient()
+    logs: list[str] = []
+    code = MirrorDungeonRunner(
+        cfg,
+        client,
+        db,
+        AssistLogger(on_line=logs.append),
+        poll_interval_sec=0.0,
+    ).run()
+    assert code == 0
+    assert (node_20101_path, "Node_20101") == client.clicks[0]
+    assert (node_20101_path, "Node_20101") == client.clicks[1]
+    assert not any("20200" in p or "20202" in p for p, _ in client.clicks)
+    assert any("Current node #20101 is still uncleared/interactable; re-entering." in line for line in logs)
+
+
+def test_coinlocker_ego_gift_panel_selects_and_confirms() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            auto_claim_achievements=False,
+            teams=[TeamProfile(formation_id=0, name="Burn Squad", primary_archetype="Burn")],
+        )
+    )
+    coin_item_1 = "SelectEgoGiftPanel_CoinLocker/ScrollView/Content/SelectEgoItem_CoinLocker (1)"
+    coin_item_2 = "SelectEgoGiftPanel_CoinLocker/ScrollView/Content/SelectEgoItem_CoinLocker (2)"
+    coin_confirm = "SelectEgoGiftPanel_CoinLocker/[Button]Confirm"
+
+    class CoinLockerClient:
+        def __init__(self) -> None:
+            self.clicks: list[tuple[str, str]] = []
+            self._mirror_seq: list[dict[str, Any]] = [
+                # Case A: bridge emits empty items[], live UI exposes SelectEgoGiftScrollViewItem buttons
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 4,
+                    "currentNodeId": 40101,
+                    "remainRewardEvents": [4],
+                    "egoGiftSelect": {"active": True, "isMountingTrial": False, "items": []},
+                },
+                # Case B: bridge emits extracted CoinLocker items[] with egoGiftIds
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 4,
+                    "currentNodeId": 40102,
+                    "remainRewardEvents": [4],
+                    "egoGiftSelect": {
+                        "active": True,
+                        "isMountingTrial": False,
+                        "items": [
+                            {"index": 0, "egoGiftId": 102, "buttonPath": coin_item_1},
+                            {"index": 1, "egoGiftId": 101, "buttonPath": coin_item_2},
+                        ],
+                    },
+                },
+                {"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True},
+            ]
+            self._ui = {
+                "scene": "MirrorDungeonScene",
+                "buttons": [
+                    {
+                        "path": coin_item_1,
+                        "name": "SelectEgoItem_CoinLocker (1)",
+                        "slotType": "SelectEgoGiftScrollViewItem",
+                        "text": "Phlebotomy Pack",
+                        "interactable": True,
+                    },
+                    {
+                        "path": coin_item_2,
+                        "name": "SelectEgoItem_CoinLocker (2)",
+                        "slotType": "SelectEgoGiftScrollViewItem",
+                        "text": "Hellterfly's Dream",
+                        "interactable": True,
+                    },
+                    {
+                        "path": coin_confirm,
+                        "name": "[Button]Confirm",
+                        "text": "Select",
+                        "interactable": True,
+                    },
+                ],
+            }
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_ui(self) -> dict[str, Any]:
+            return dict(self._ui)
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            if len(self._mirror_seq) > 1:
+                return dict(self._mirror_seq.pop(0))
+            return dict(self._mirror_seq[0])
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    client = CoinLockerClient()
+    logs: list[str] = []
+    code = MirrorDungeonRunner(
+        cfg,
+        client,
+        db,
+        AssistLogger(on_line=logs.append),
+        poll_interval_sec=0.0,
+    ).run()
+    assert code == 0
+    assert not any("Waited" in line for line in logs)
+    assert client.clicks[:4] == [
+        (coin_item_1, "Phlebotomy Pack"),
+        (coin_confirm, ""),
+        (coin_item_2, "101"),
+        (coin_confirm, ""),
+    ]
+
+
+def test_post_confirm_cooldown_prevents_duplicate_proc_clicks(monkeypatch: Any) -> None:
+    import limbud_assist.mirror.runner as runner_mod
+
+    db = _build_test_db()
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            auto_claim_achievements=False,
+            teams=[TeamProfile(formation_id=0, name="Burn Squad", primary_archetype="Burn")],
+        )
+    )
+    fake_now = [100.0]
+    monkeypatch.setattr(runner_mod.time, "monotonic", lambda: fake_now[0])
+    monkeypatch.setattr(runner_mod.time, "sleep", lambda _s: None)
+
+    card_path = "MirrorDungeonBattleRewardCardPopup/Card_0"
+    br_confirm = "MirrorDungeonBattleRewardCardPopup/PanelGroup/PopupBase/Button_Confirm"
+    pair_path = "SelectEgoGiftWithEnemyBuffPanel/Pair_0"
+    mt_confirm = "SelectEgoGiftWithEnemyBuffPanel/[Button]Confirm"
+
+    br_state = {
+        "available": True,
+        "isRunning": True,
+        "dungeonId": 1,
+        "currentFloor": 4,
+        "currentNodeId": 40101,
+        "remainRewardEvents": [6],
+        "battleRewardPopup": {
+            "active": True,
+            "cards": [{"index": 0, "rewardType": "EGO_GIFT", "buttonPath": card_path}],
+        },
+    }
+    mt_state = {
+        "available": True,
+        "isRunning": True,
+        "dungeonId": 1,
+        "currentFloor": 4,
+        "currentNodeId": 40101,
+        "remainRewardEvents": [5],
+        "egoGiftSelect": {
+            "active": True,
+            "isMountingTrial": True,
+            "items": [{"index": 0, "egoGiftId": 101, "enemyBuffDesc": "+5% HP", "buttonPath": pair_path}],
+        },
+    }
+
+    class CooldownClient:
+        def __init__(self) -> None:
+            self.clicks: list[tuple[str, str]] = []
+            self._idx = 0
+            self._timeline: list[tuple[float, dict[str, Any], dict[str, Any]]] = [
+                # t=100.0: proc 6 fires once
+                (100.0, br_state, {"scene": "MirrorDungeonScene", "buttons": [{"path": br_confirm, "text": "Confirm", "interactable": True}]}),
+                # t=100.5 & 101.0: same proc 6 within 2.5s -> must NOT re-click or trip stall_limit=2
+                (100.5, br_state, {"scene": "MirrorDungeonScene", "buttons": [{"path": br_confirm, "text": "Confirm", "interactable": True}]}),
+                (101.0, br_state, {"scene": "MirrorDungeonScene", "buttons": [{"path": br_confirm, "text": "Confirm", "interactable": True}]}),
+                # t=102.6: cooldown expired -> proc 6 allowed to retry
+                (102.6, br_state, {"scene": "MirrorDungeonScene", "buttons": [{"path": br_confirm, "text": "Confirm", "interactable": True}]}),
+                # t=102.7: proc changes immediately to 5 -> fires without waiting
+                (102.7, mt_state, {"scene": "MirrorDungeonScene", "buttons": [{"path": mt_confirm, "text": "Confirm", "interactable": True}]}),
+                # t=103.2: same proc 5 within 2.5s -> suppressed
+                (103.2, mt_state, {"scene": "MirrorDungeonScene", "buttons": [{"path": mt_confirm, "text": "Confirm", "interactable": True}]}),
+                # cleared
+                (104.0, {"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True}, {"scene": "MirrorDungeonScene", "buttons": []}),
+            ]
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            self._cur_idx = min(self._idx, len(self._timeline) - 1)
+            ts, state, _ = self._timeline[self._cur_idx]
+            self._idx += 1
+            fake_now[0] = ts
+            return dict(state)
+
+        def get_ui(self) -> dict[str, Any]:
+            _, _, ui = self._timeline[self._cur_idx]
+            return dict(ui)
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    client = CooldownClient()
+    logs: list[str] = []
+    code = MirrorDungeonRunner(
+        cfg,
+        client,
+        db,
+        AssistLogger(on_line=logs.append),
+        poll_interval_sec=0.001,
+        stall_limit=2,
+    ).run()
+    assert code == 0
+    assert not any("Waited" in line for line in logs)
+    assert client.clicks[:6] == [
+        (card_path, "Card_0"),
+        (br_confirm, ""),
+        (card_path, "Card_0"),
+        (br_confirm, ""),
+        (pair_path, "Pair_0"),
+        (mt_confirm, ""),
+    ]
+
+
+def test_season5_shop_fuse_roll_leaves_cleanly_and_closes_combine_modal() -> None:
+    db = MasterDB(
+        gifts={
+            301: EgoGiftMeta(gift_id=301, name="Off A", tier=1, keyword="Sinking"),
+            302: EgoGiftMeta(gift_id=302, name="Off B", tier=1, keyword="Rupture"),
+            303: EgoGiftMeta(gift_id=303, name="Off C", tier=1, keyword="Charge"),
+        },
+        themes={},
+    )
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            auto_claim_achievements=False,
+            teams=[TeamProfile(formation_id=0, name="Burn Squad", primary_archetype="Burn")],
+            shop=ShopStrategyConfig(
+                cost_reserve=0,
+                max_normal_refresh=0,
+                max_keyword_refresh=0,
+                do_not_enhance=True,
+                fuse_mode="system_only",
+                skill_replacement=False,
+            ),
+        )
+    )
+    combine_btn = "MirrorDungeonShopUI_Season5/Item_EgoGiftComposite"
+    leave_btn = "MirrorDungeonShopUI_Season5/[Script]JudgeButton/[Button]ButtonPanel"
+    combine_close = "EgoGiftCombinePanelUIForMirror4(Clone)/Button_close"
+
+    class Season5CombineClient:
+        def __init__(self) -> None:
+            self.clicks: list[tuple[str, str]] = []
+            self._mirror_seq: list[dict[str, Any]] = [
+                # Poll 1: combine modal already open -> close it via Button_close
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 3,
+                    "currentNodeId": 30201,
+                    "cost": 200,
+                    "ownedGiftIds": [301, 302, 303],
+                    "shop": {"active": True, "slots": [], "enhanceable_gift_ids": []},
+                },
+                # Poll 2: Season 5 shop with fuse_roll planned -> must NOT click Item_EgoGiftComposite; must Leave
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 3,
+                    "currentNodeId": 30201,
+                    "cost": 200,
+                    "ownedGiftIds": [301, 302, 303],
+                    "shop": {"active": True, "slots": [], "enhanceable_gift_ids": []},
+                },
+                {"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True},
+            ]
+            self._ui_seq: list[dict[str, Any]] = [
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [
+                        {"path": combine_close, "name": "Button_close", "text": "", "interactable": True},
+                        {"path": combine_btn, "name": "Item_EgoGiftComposite", "text": "Fuse", "interactable": True},
+                        {"path": leave_btn, "name": "[Button]ButtonPanel", "text": "Leave", "interactable": True},
+                    ],
+                },
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [
+                        {"path": combine_btn, "name": "Item_EgoGiftComposite", "text": "Fuse", "interactable": True},
+                        {"path": leave_btn, "name": "[Button]ButtonPanel", "text": "Leave", "interactable": True},
+                    ],
+                },
+                {"scene": "MirrorDungeonScene", "buttons": []},
+            ]
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self, *_: Any) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_ui(self) -> dict[str, Any]:
+            if len(self._ui_seq) > 1:
+                return dict(self._ui_seq.pop(0))
+            return dict(self._ui_seq[0])
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            if len(self._mirror_seq) > 1:
+                return dict(self._mirror_seq.pop(0))
+            return dict(self._mirror_seq[0])
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    client = Season5CombineClient()
+    logs: list[str] = []
+    code = MirrorDungeonRunner(
+        cfg,
+        client,
+        db,
+        AssistLogger(on_line=logs.append),
+        poll_interval_sec=0.0,
+    ).run()
+    assert code == 0
+    assert client.clicks[:2] == [
+        (combine_close, "Close"),
+        (leave_btn, "Leave"),
+    ]
+    assert not any("Item_EgoGiftComposite" in p for p, _ in client.clicks)
+    assert any("Season 5 live sub-modal for 'fuse_roll' not wired yet; leaving shop cleanly." in line for line in logs)

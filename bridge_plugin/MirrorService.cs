@@ -775,8 +775,8 @@ internal sealed class MirrorService
                                     buttonPath = UnityLookup.GetHierarchyPath(nodeUi.btn_node.transform);
                                     try
                                     {
-                                        btnAvailable = nodeUi.btn_node.gameObject.activeInHierarchy &&
-                                                       nodeUi.btn_node.interactable &&
+                                        btnAvailable = nodeUi.btn_node.interactable &&
+                                                       nodeUi.btn_node.isActiveAndEnabled &&
                                                        nodeUi.btn_node.IsAvailable();
                                     }
                                     catch
@@ -821,6 +821,7 @@ internal sealed class MirrorService
                     writer.WriteNumber("height", height);
                     writer.WriteBoolean("onScreen", onScreen);
                     writer.WriteBoolean("isReachable", isReachable);
+                    writer.WriteBoolean("isInteractable", btnAvailable);
                     writer.WriteBoolean("isTransitivelyReachable", isNextable);
 
                     writer.WriteStartArray("nextNodes");
@@ -1894,6 +1895,7 @@ internal sealed class MirrorService
             writer.WriteStartArray("items");
             try
             {
+                var itemsEmitted = 0;
                 if (isMounting && mountingPanel!._itemList != null)
                 {
                     var items = mountingPanel._itemList;
@@ -1939,6 +1941,47 @@ internal sealed class MirrorService
                         writer.WriteString("enemyBuffDesc", buffDesc);
                         writer.WriteString("buttonPath", btnPath);
                         writer.WriteEndObject();
+                        itemsEmitted++;
+                    }
+                }
+
+                if (isStandard && itemsEmitted == 0 && UnityLookup.IsUnityAlive(egoGiftPanel))
+                {
+                    global::MainUI.SelectEgoGiftScrollViewItem[]? scrollItems = null;
+                    try
+                    {
+                        scrollItems = egoGiftPanel!.GetComponentsInChildren<global::MainUI.SelectEgoGiftScrollViewItem>(false);
+                    }
+                    catch
+                    {
+                    }
+
+                    if (scrollItems != null)
+                    {
+                        for (var i = 0; i < scrollItems.Length; i++)
+                        {
+                            var item = scrollItems[i];
+                            if (!UnityLookup.IsUnityAlive(item) || !item!.gameObject.activeInHierarchy) continue;
+
+                            int egoGiftId;
+                            string btnPath;
+                            try
+                            {
+                                egoGiftId = item.EgoGiftId;
+                                btnPath = UnityLookup.GetHierarchyPath(item.transform);
+                            }
+                            catch
+                            {
+                                continue;
+                            }
+
+                            writer.WriteStartObject();
+                            writer.WriteNumber("index", itemsEmitted);
+                            writer.WriteNumber("egoGiftId", egoGiftId);
+                            writer.WriteString("buttonPath", btnPath);
+                            writer.WriteEndObject();
+                            itemsEmitted++;
+                        }
                     }
                 }
             }

@@ -254,6 +254,78 @@ def _parse_map_nodes(
     return nodes, btn_paths, node_coords
 
 
+def _parse_map_node_interactability(raw_nodes: Any) -> dict[int, bool]:
+    if not isinstance(raw_nodes, list):
+        return {}
+    out: dict[int, bool] = {}
+    for item in raw_nodes:
+        if not isinstance(item, dict):
+            continue
+        nid = _extract_int(item, "nodeId", "node_id", "id", default=-1)
+        if nid < 0:
+            continue
+        val = item.get("isInteractable", item.get("is_interactable"))
+        if isinstance(val, bool):
+            out[nid] = val
+    return out
+
+
+def _extract_live_map_node_buttons(ui_payload: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not isinstance(ui_payload, dict):
+        return []
+    buttons = ui_payload.get("buttons")
+    if not isinstance(buttons, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for btn in buttons:
+        if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+            continue
+        bpath = str(btn.get("path", "") or "").strip()
+        bname = str(btn.get("name", "") or "").strip()
+        if "[button]node" in bpath.lower() or "[button]node" in bname.lower():
+            out.append(btn)
+    return out
+
+
+def _node_matches_live_buttons(
+    node_id: int,
+    btn_paths: dict[int, str],
+    node_coords: dict[int, tuple[int, int]],
+    live_node_btns: list[dict[str, Any]],
+) -> bool:
+    npath = btn_paths.get(node_id, "").strip().lower()
+    ncoords = node_coords.get(node_id)
+    for btn in live_node_btns:
+        bpath = str(btn.get("path", "") or "").strip().lower()
+        if npath and bpath and bpath == npath:
+            return True
+        if ncoords is not None and (ncoords[0] > 0 or ncoords[1] > 0):
+            bcx = _extract_int(btn, "centerX", "center_x", default=0)
+            bcy = _extract_int(btn, "centerY", "center_y", default=0)
+            if (bcx > 0 or bcy > 0) and abs(ncoords[0] - bcx) <= 5 and abs(ncoords[1] - bcy) <= 5:
+                return True
+    return False
+
+
+def _extract_coinlocker_gift_buttons(ui_payload: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not isinstance(ui_payload, dict):
+        return []
+    buttons = ui_payload.get("buttons")
+    if not isinstance(buttons, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for btn in buttons:
+        if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+            continue
+        bpath = str(btn.get("path", "") or "").strip()
+        slot_type = str(btn.get("slotType", "") or "").strip()
+        if not bpath:
+            continue
+        if slot_type == "SelectEgoGiftScrollViewItem" or "selectegoitem_coinlocker" in bpath.lower():
+            out.append(btn)
+    return out
+
+
 def _pick_lowest_risk_option(options: list[Any]) -> int:
     if not options:
         return 0
@@ -305,7 +377,18 @@ class MirrorDungeonRunner:
         self._last_status: str | None = None
         self._fatal_error_detected = False
         self._last_async_transition_ts: float = 0.0
+        self._last_proc_confirm: tuple[tuple[int, int, int, tuple[int, ...]], float] | None = None
         self._shop_refresh_usage: dict[tuple[int, int], dict[str, int]] = {}
+
+    def _in_proc_confirm_cooldown(self, proc_key: tuple[int, int, int, tuple[int, ...]]) -> bool:
+        if self.poll_interval_sec <= 0.0 or self._last_proc_confirm is None:
+            return False
+        last_key, last_ts = self._last_proc_confirm
+        return last_key == proc_key and (time.monotonic() - last_ts) < 2.5
+
+    def _record_proc_confirm(self, proc_key: tuple[int, int, int, tuple[int, ...]]) -> None:
+        if self.poll_interval_sec > 0.0:
+            self._last_proc_confirm = (proc_key, time.monotonic())
 
     def _in_async_transition_cooldown(self) -> bool:
         if self.poll_interval_sec <= 0.0 or self._last_async_transition_ts <= 0.0:
@@ -738,12 +821,22 @@ class MirrorDungeonRunner:
         floor: int,
         *,
         ui_payload: dict[str, Any] | None = None,
+        remain_events: tuple[int, ...] | list[int] | None = None,
     ) -> str | None:
         """Handle a single MIRROR_DUNGEON_PROCESS_TYPES state.
 
         Returns 'completed' to exit immediately, 'wait' when awaiting popup transition,
         else None to continue loop.
         """
+        current_node_id = _extract_int(mirror, "currentNodeId", "current_node_id", "currentNode", default=-1)
+        events_tuple = (
+            tuple(remain_events)
+            if remain_events is not None
+            else tuple(_extract_remain_events(mirror) or [proc])
+        )
+        proc_key = (floor, current_node_id, proc, events_tuple)
+        if proc in (3, 4, 5, 6, 13) and self._in_proc_confirm_cooldown(proc_key):
+            return "wait"
         if proc == 9:
             self.logger.info("MD", "AskEnterInfinityMirrorFloor (9) -> declining & exiting cleanly (v1 floor cap).")
             self._emit_status(f"MD F{floor} · EXIT")
@@ -909,6 +1002,7 @@ class MirrorDungeonRunner:
                         text=f"Theme_{idx}",
                     )
                     self.client.click_button(path="MirrorDungeonSelectThemeUIPanel/_btnConfirm", text="Confirm")
+            self._record_proc_confirm(proc_key)
             return None
 
         if proc == 6:
@@ -959,16 +1053,18 @@ class MirrorDungeonRunner:
                 else "Confirm"
             )
             self.client.click_button(path=confirm_path, text=confirm_text)
+            self._record_proc_confirm(proc_key)
             return None
 
         if proc in (4, 13):
             self._emit_status(f"MD F{floor} · GIFT")
+            ego_sel = mirror.get("egoGiftSelect") if isinstance(mirror.get("egoGiftSelect"), dict) else {}
+            coinlocker_btns = _extract_coinlocker_gift_buttons(ui_payload)
             if isinstance(mirror.get("egoGiftSelect"), dict):
                 raw_ego_sel = mirror["egoGiftSelect"]
-                if raw_ego_sel.get("active") is not True or not raw_ego_sel.get("items"):
+                if raw_ego_sel.get("active") is not True or (not raw_ego_sel.get("items") and not coinlocker_btns):
                     self.logger.info("MD", "Waiting for SelectEgoGiftPanel to open...")
                     return "wait"
-            ego_sel = mirror.get("egoGiftSelect") if isinstance(mirror.get("egoGiftSelect"), dict) else {}
             offered = _extract_offered_gift_ids(mirror)
             gift_btn_paths: dict[int, str] = {}
             ego_items = ego_sel.get("items")
@@ -985,18 +1081,27 @@ class MirrorDungeonRunner:
                         if bpath:
                             gift_btn_paths[gid] = bpath
             owned = _extract_owned_gift_ids(mirror)
-            chosen_gid = choose_ego_gift(
-                offered, team.primary_archetype, owned, self.db, self.cfg.mirror.avoid_white_gossypium
-            )
-            self.logger.info("MD", f"Selected stage EGO gift #{chosen_gid}.")
-            self.client.click_button(
-                path=gift_btn_paths.get(chosen_gid, f"SelectEgoGiftPanel/Gift_{chosen_gid}"),
-                text=str(chosen_gid),
-            )
+            if not offered and coinlocker_btns:
+                first_btn = coinlocker_btns[0]
+                gift_path = str(first_btn.get("path", "") or "")
+                gift_text = str(first_btn.get("text", "") or "")
+                self.logger.info("MD", f"Selected CoinLocker EGO gift button '{gift_path}'.")
+            else:
+                chosen_gid = choose_ego_gift(
+                    offered, team.primary_archetype, owned, self.db, self.cfg.mirror.avoid_white_gossypium
+                )
+                self.logger.info("MD", f"Selected stage EGO gift #{chosen_gid}.")
+                gift_path = gift_btn_paths.get(chosen_gid, f"SelectEgoGiftPanel/Gift_{chosen_gid}")
+                gift_text = str(chosen_gid)
+            self.client.click_button(path=gift_path, text=gift_text)
             confirm_ui = self._fetch_ui_for_confirm(ui_payload)
             confirm_path = self._resolve_popup_confirm_path(
-                ("SelectEgoGiftPanel/[Button]Confirm", "SelectEgoGiftPanel/btn_confirm"),
-                ("SelectEgoGiftPanel",),
+                (
+                    "SelectEgoGiftPanel/[Button]Confirm",
+                    "SelectEgoGiftPanel/btn_confirm",
+                    "SelectEgoGiftPanel_CoinLocker/[Button]Confirm",
+                ),
+                ("SelectEgoGiftPanel", "SelectEgoGiftPanel_CoinLocker"),
                 "SelectEgoGiftPanel/_btnConfirm",
                 ui_payload=confirm_ui,
             )
@@ -1005,6 +1110,7 @@ class MirrorDungeonRunner:
                 return "wait"
             confirm_text = "" if confirm_path != "SelectEgoGiftPanel/_btnConfirm" else "Confirm"
             self.client.click_button(path=confirm_path, text=confirm_text)
+            self._record_proc_confirm(proc_key)
             return None
 
         if proc == 5:
@@ -1054,6 +1160,7 @@ class MirrorDungeonRunner:
                 return "wait"
             confirm_text = "" if confirm_path != "SelectEgoGiftWithEnemyBuffPanel/_btnConfirm" else "Confirm"
             self.client.click_button(path=confirm_path, text=confirm_text)
+            self._record_proc_confirm(proc_key)
             return None
 
         if proc == 11:
@@ -1270,6 +1377,16 @@ class MirrorDungeonRunner:
                 self.client.click_button(path=str(ok_popup_btn.get("path", "")), text="Confirm")
                 return
 
+            combine_close_btn = self._find_live_ui_button(
+                ui_payload,
+                "EgoGiftCombinePanelUIForMirror4",
+                "Button_close",
+            )
+            if combine_close_btn is not None:
+                self.logger.info("Shop", "EgoGiftCombinePanelUIForMirror4 open; closing via Button_close.")
+                self.client.click_button(path=str(combine_close_btn.get("path", "")), text="Close")
+                return
+
         shop_state = mirror.get("shop")
         if not isinstance(shop_state, dict):
             shop_state = {}
@@ -1355,16 +1472,55 @@ class MirrorDungeonRunner:
             return
 
         if action.kind in ("enhance", "fuse_recipe", "fuse_roll", "skill_replace", "sell", "heal", "revive"):
-            target_candidates: dict[str, tuple[str, ...]] = {
-                "revive": (f"Revive_{action.target_id or 0}",),
-                "heal": ("MirrorDungeonShopUI_Season5/Item_Heal", "Item_Heal", "btn_heal"),
-                "enhance": (f"Enhance_{action.target_id}",),
-                "fuse_recipe": ("MirrorDungeonShopUI_Season5/Item_EgoGiftComposite", "Item_EgoGiftComposite", "btn_fuse"),
-                "fuse_roll": ("MirrorDungeonShopUI_Season5/Item_EgoGiftComposite", "Item_EgoGiftComposite", "btn_fuse"),
-                "skill_replace": ("MirrorDungeonShopUI_Season5/Item_ChangeFormation", "Item_ChangeFormation", "SkillReplace"),
-                "sell": (f"Sell_{action.target_id}",),
-            }
-            if has_live_ui:
+            is_season5_shop = has_live_ui and any(
+                isinstance(b, dict) and "MirrorDungeonShopUI_Season5" in str(b.get("path", "") or "")
+                for b in buttons  # type: ignore[union-attr]
+            )
+            if is_season5_shop:
+                required_legacy_cands: dict[str, tuple[str, ...]] = {
+                    "revive": (f"Revive_{action.target_id or 0}",),
+                    "heal": ("btn_heal",),
+                    "enhance": (f"Enhance_{action.target_id}",),
+                    "fuse_recipe": (
+                        tuple(f"FuseGift_{gid}" for gid in action.ingredient_ids)
+                        if action.ingredient_ids
+                        else ("FuseGift_",)
+                    ),
+                    "fuse_roll": (
+                        tuple(f"FuseGift_{gid}" for gid in action.ingredient_ids)
+                        if action.ingredient_ids
+                        else ("FuseGift_",)
+                    ),
+                    "skill_replace": (f"SkillReplace_{action.target_id or 0}", "SkillReplace"),
+                    "sell": (f"Sell_{action.target_id}",),
+                }
+                cands = required_legacy_cands[action.kind]
+                if action.kind in ("fuse_recipe", "fuse_roll") and action.ingredient_ids:
+                    has_required_slots = all(
+                        bool(self._resolve_ui_button_path((cand,), "", ui_payload=ui_payload))
+                        for cand in cands
+                    )
+                elif action.kind in ("fuse_recipe", "fuse_roll"):
+                    has_required_slots = self._find_live_ui_button(ui_payload, "FuseGift_") is not None
+                else:
+                    has_required_slots = bool(self._resolve_ui_button_path(cands, "", ui_payload=ui_payload))
+                if not has_required_slots:
+                    self.logger.warning(
+                        "Shop",
+                        f"Season 5 live sub-modal for '{action.kind}' not wired yet; leaving shop cleanly.",
+                    )
+                    self._click_shop_leave(ui_payload, has_live_ui=True)
+                    return
+            elif has_live_ui:
+                target_candidates: dict[str, tuple[str, ...]] = {
+                    "revive": (f"Revive_{action.target_id or 0}",),
+                    "heal": ("MirrorDungeonShopUI_Season5/Item_Heal", "Item_Heal", "btn_heal"),
+                    "enhance": (f"Enhance_{action.target_id}",),
+                    "fuse_recipe": ("MirrorDungeonShopUI_Season5/Item_EgoGiftComposite", "Item_EgoGiftComposite", "btn_fuse"),
+                    "fuse_roll": ("MirrorDungeonShopUI_Season5/Item_EgoGiftComposite", "Item_EgoGiftComposite", "btn_fuse"),
+                    "skill_replace": ("MirrorDungeonShopUI_Season5/Item_ChangeFormation", "Item_ChangeFormation", "SkillReplace"),
+                    "sell": (f"Sell_{action.target_id}",),
+                }
                 cands = target_candidates[action.kind]
                 found_live = self._resolve_ui_button_path(cands, "", ui_payload=ui_payload)
                 if not found_live:
@@ -1669,6 +1825,7 @@ class MirrorDungeonRunner:
         defensive_proc_counts: dict[int, int] = {}
         self._fatal_error_detected = False
         self._last_async_transition_ts = 0.0
+        self._last_proc_confirm = None
         self._shop_refresh_usage.clear()
 
         for _step in range(self.max_steps):
@@ -1865,10 +2022,23 @@ class MirrorDungeonRunner:
                 else:
                     defensive_proc_counts.clear()
 
-                outcome = self._handle_process_event(proc, mirror, team, floor, ui_payload=ui_payload)
+                proc_key = (floor, current_node_id, proc, tuple(remain_events))
+                in_confirm_cooldown = proc in (3, 4, 5, 6, 13) and self._in_proc_confirm_cooldown(proc_key)
+                outcome = self._handle_process_event(
+                    proc,
+                    mirror,
+                    team,
+                    floor,
+                    ui_payload=ui_payload,
+                    remain_events=remain_events,
+                )
                 if outcome == "completed":
                     return "completed"
                 if outcome == "wait":
+                    if in_confirm_cooldown:
+                        if self.poll_interval_sec > 0.0:
+                            time.sleep(self.poll_interval_sec)
+                        continue
                     wait_stall_count += 1
                     if wait_stall_count >= self.stall_limit:
                         self.logger.warning(
@@ -1918,7 +2088,12 @@ class MirrorDungeonRunner:
                             if not isinstance(btn, dict) or btn.get("interactable", True) is False:
                                 continue
                             bp = str(btn.get("path", "") or "")
-                            for tag in ("MirrorDungeonKeywordRefreshPopup", "EgoGiftPurchasePopup", "TextOkPopup"):
+                            for tag in (
+                                "MirrorDungeonKeywordRefreshPopup",
+                                "EgoGiftPurchasePopup",
+                                "TextOkPopup",
+                                "EgoGiftCombinePanelUIForMirror4",
+                            ):
                                 if tag in bp:
                                     popup_tags.add(tag)
                         open_popups_fp = tuple(sorted(popup_tags))
@@ -1982,6 +2157,7 @@ class MirrorDungeonRunner:
                 if not raw_nodes and isinstance(mirror.get("dungeonMap"), dict):
                     raw_nodes = mirror["dungeonMap"].get("nodes") or []
                 nodes, btn_paths, node_coords = _parse_map_nodes(raw_nodes, floor)
+                node_interactable = _parse_map_node_interactability(raw_nodes)
                 if nodes and current_node_id >= 0:
                     party_units = _extract_party_units(mirror)
                     avg_hp, any_dead = _party_health_summary(party_units)
@@ -1995,15 +2171,39 @@ class MirrorDungeonRunner:
                         heal_hp_threshold=self.cfg.mirror.shop.heal_hp_threshold,
                     )
                     if decision is not None:
-                        self.logger.info("MD", decision.reason)
-                        bpath = btn_paths.get(
-                            decision.next_node_id,
-                            f"MirrorDungeonManager/Node_{decision.next_node_id}/btn_node",
+                        target_node_id = decision.next_node_id
+                        target_reason = decision.reason
+                        next_inter = node_interactable.get(decision.next_node_id)
+                        cur_inter = node_interactable.get(current_node_id)
+                        live_node_btns = _extract_live_map_node_buttons(ui_payload)
+                        next_locked = next_inter is False or (
+                            next_inter is None
+                            and bool(live_node_btns)
+                            and not _node_matches_live_buttons(
+                                decision.next_node_id, btn_paths, node_coords, live_node_btns
+                            )
                         )
-                        coords = node_coords.get(decision.next_node_id)
+                        cur_open = cur_inter is True or (
+                            cur_inter is None
+                            and bool(live_node_btns)
+                            and _node_matches_live_buttons(
+                                current_node_id, btn_paths, node_coords, live_node_btns
+                            )
+                        )
+                        if next_locked and cur_open:
+                            target_node_id = current_node_id
+                            target_reason = (
+                                f"Current node #{current_node_id} is still uncleared/interactable; re-entering."
+                            )
+                        self.logger.info("MD", target_reason)
+                        bpath = btn_paths.get(
+                            target_node_id,
+                            f"MirrorDungeonManager/Node_{target_node_id}/btn_node",
+                        )
+                        coords = node_coords.get(target_node_id)
                         self._click_button_with_coords(
                             bpath,
-                            f"Node_{decision.next_node_id}",
+                            f"Node_{target_node_id}",
                             target_x=coords[0] if coords else None,
                             target_y=coords[1] if coords else None,
                         )
