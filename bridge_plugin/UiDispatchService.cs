@@ -497,6 +497,71 @@ internal sealed class UiDispatchService
                 boundsTransformOverride: boundsOverride);
         }
 
+        // 6. LoginSceneManager trigger_gameStart ([Trigger]TouchArea)
+        var loginAdded = false;
+        var loginMgr = UnityLookup.FindAny<global::LoginSceneManager>();
+        var loginInputBlocked = false;
+        if (UnityLookup.IsUnityAlive(loginMgr))
+        {
+            try
+            {
+                loginInputBlocked = UnityLookup.IsUnityAlive(loginMgr!.img_blockInput) &&
+                                    loginMgr.img_blockInput.gameObject.activeInHierarchy;
+            }
+            catch
+            {
+                loginInputBlocked = false;
+            }
+
+            if (!loginInputBlocked)
+            {
+                try
+                {
+                    var startTrigger = loginMgr!.trigger_gameStart;
+                    if (UnityLookup.IsUnityAlive(startTrigger) &&
+                        UnityLookup.IsUnityAlive(startTrigger!.gameObject) &&
+                        startTrigger.gameObject.activeInHierarchy)
+                    {
+                        AddCandidate(
+                            "EventTrigger",
+                            startTrigger,
+                            slotTypeOverride: "LoginTouchArea",
+                            textOverride: "Touch to Start");
+                        loginAdded = true;
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        if (!loginAdded &&
+            !loginInputBlocked &&
+            string.Equals(SceneManager.GetActiveScene().name, "LoginScene", StringComparison.OrdinalIgnoreCase))
+        {
+            var triggers = UnityLookup.FindActive<EventTrigger>();
+            for (var i = 0; i < triggers.Count; i++)
+            {
+                var trigger = triggers[i];
+                if (!UnityLookup.IsUnityAlive(trigger) || !UnityLookup.IsUnityAlive(trigger!.gameObject))
+                {
+                    continue;
+                }
+
+                var triggerPath = UnityLookup.GetHierarchyPath(trigger.transform);
+                if (triggerPath.Contains("[Trigger]TouchArea", StringComparison.OrdinalIgnoreCase))
+                {
+                    AddCandidate(
+                        "EventTrigger",
+                        trigger,
+                        slotTypeOverride: "LoginTouchArea",
+                        textOverride: "Touch to Start");
+                    break;
+                }
+            }
+        }
+
         return results;
     }
 
@@ -667,6 +732,48 @@ internal sealed class UiDispatchService
         }
 
         var es = EventSystem.current;
+        if (match.Kind == "EventTrigger")
+        {
+            if (UnityLookup.IsUnityAlive(es))
+            {
+                var ped = new PointerEventData(es!)
+                {
+                    position = new Vector2(match.CenterX, match.CenterY),
+                    button = PointerEventData.InputButton.Left,
+                    clickCount = 1,
+                };
+
+                var (blocked, handled) = DispatchPointerClickSequence(es!, go, ped);
+                if (blocked)
+                {
+                    return false;
+                }
+
+                if (handled)
+                {
+                    return true;
+                }
+
+                var trigger = go.GetComponent<EventTrigger>();
+                if (UnityLookup.IsUnityAlive(trigger) && trigger!.triggers != null)
+                {
+                    for (var i = 0; i < trigger.triggers.Count; i++)
+                    {
+                        var entry = trigger.triggers[i];
+                        if (entry != null &&
+                            (entry.eventID == EventTriggerType.PointerClick ||
+                             entry.eventID == EventTriggerType.PointerDown ||
+                             entry.eventID == EventTriggerType.PointerUp))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            return false;
+        }
+
         if (UnityLookup.IsUnityAlive(es))
         {
             var ped = new PointerEventData(es!)

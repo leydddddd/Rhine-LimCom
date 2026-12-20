@@ -227,9 +227,11 @@ def test_full_mirror_dungeon_lifecycle_and_team_rotation() -> None:
     assert "MirrorDungeonShopUIController/Slot_101" in paths
     assert "MirrorDungeonShopUIController/btn_leave" in paths
 
-    # Clash guard triggered defend_hopeless for sinner 3
+    # Clash guard triggered defend_hopeless for sinner 3 and started with auto='none' to preserve Defense
     assert {"action": "defense", "sinner_id": 3, "slot_index": 0} in client.battle_actions
-    assert ("win_rate", True) in client.battle_autos
+    assert ("win_rate", False) in client.battle_autos
+    assert ("none", True) in client.battle_autos
+    assert ("win_rate", True) not in client.battle_autos
 
     # Post-run Achievement claimer ran and never touched btn_purchaseLevel
     assert any("_achievementBtn" in p for p in paths)
@@ -592,21 +594,10 @@ def test_live_v2_overlays_coords_coin_event_narration_and_shop_paths() -> None:
                 {"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True},
             ]
             self._ui_seq: list[dict[str, Any]] = [
-                # Probe at start: on MainUIScene at MirrorDungeonEntrance
+                # Entrance tick (single get_ui() reused for probe, _ensure_at_entrance, and button_enter resolve)
                 {
                     "scene": "MainUIScene",
                     "nav": {"openPanels": ["MIRRORDUNGEONENTRANCESCROLLUIPANEL"]},
-                    "buttons": [{"path": "MirrorDungeonEntranceScrollUIPanel/button_enter", "interactable": True}],
-                },
-                # _ensure_at_entrance
-                {
-                    "scene": "MainUIScene",
-                    "nav": {"openPanels": ["MIRRORDUNGEONENTRANCESCROLLUIPANEL"]},
-                    "buttons": [{"path": "MirrorDungeonEntranceScrollUIPanel/button_enter", "interactable": True}],
-                },
-                # _resolve_ui_button_path for button_enter
-                {
-                    "scene": "MainUIScene",
                     "buttons": [{"path": "MirrorDungeonEntranceScrollUIPanel/button_enter", "interactable": True}],
                 },
                 # Overlay check -> MD_ReEntryPopup
@@ -1199,3 +1190,278 @@ def test_v4_fatal_error_popup_pauses_without_clicking_quit_and_ego_info_exact_pa
     gift_client.clicks.clear()
     runner._handle_process_event(4, {"offeredGifts": [101]}, TeamProfile(primary_archetype="Burn"), floor=1)
     assert not any("BattleRewardCardPopup" in p for p, _ in gift_client.clicks)
+
+
+def test_round1_defense_and_clash_guard_start_with_auto_none() -> None:
+    db = _build_test_db()
+
+    # 1. round1_defense_for_solo=True on round 1 -> defense + battle_auto("none", start_battle=True)
+    cfg_solo = AppConfig(
+        mirror=MirrorConfig(
+            clash_guard="off",
+            combat_auto_mode="win_rate",
+            teams=[TeamProfile(formation_id=1, name="Solo", round1_defense_for_solo=True)],
+        )
+    )
+    client_solo = ScriptedMirrorClient(
+        mirror_sequence=[{"floor": 1, "phase": "BATTLE"}],
+        battle_sequence=[{"phase": "WAIT_COMMAND", "round": 1, "allies": [{"sinnerId": 5}]}],
+    )
+    runner_solo = MirrorDungeonRunner(cfg_solo, client_solo, db, AssistLogger(), poll_interval_sec=0.0)
+    assert runner_solo._handle_battle(cfg_solo.mirror.teams[0], floor=1) is None
+    assert client_solo.battle_actions == [{"action": "defense", "sinner_id": 5, "slot_index": 0}]
+    assert client_solo.battle_autos == [("win_rate", False), ("none", True)]
+
+    # 2. clash_guard="defend_hopeless" -> defense + battle_auto("none", start_battle=True)
+    cfg_guard = AppConfig(
+        mirror=MirrorConfig(
+            clash_guard="defend_hopeless",
+            combat_auto_mode="damage",
+            teams=[TeamProfile(formation_id=1, name="Team", combat_auto_mode="damage")],
+        )
+    )
+    client_guard = ScriptedMirrorClient(
+        mirror_sequence=[{"floor": 1, "phase": "BATTLE"}],
+        battle_sequence=[
+            {
+                "phase": "WAIT_COMMAND",
+                "round": 2,
+                "clashes": [{"sinnerId": 7, "winrate": "IMPOSSIBLE", "isFatal": True}],
+            }
+        ],
+    )
+    runner_guard = MirrorDungeonRunner(cfg_guard, client_guard, db, AssistLogger(), poll_interval_sec=0.0)
+    assert runner_guard._handle_battle(cfg_guard.mirror.teams[0], floor=1) is None
+    assert client_guard.battle_actions == [{"action": "defense", "sinner_id": 7, "slot_index": 0}]
+    assert client_guard.battle_autos == [("damage", False), ("none", True)]
+
+    # 3. Normal turn without defense -> preserves configured auto mode on start
+    client_normal = ScriptedMirrorClient(
+        mirror_sequence=[{"floor": 1, "phase": "BATTLE"}],
+        battle_sequence=[
+            {
+                "phase": "WAIT_COMMAND",
+                "round": 2,
+                "clashes": [{"sinnerId": 7, "winrate": "DOMINATING", "isFatal": False}],
+            }
+        ],
+    )
+    runner_normal = MirrorDungeonRunner(cfg_guard, client_normal, db, AssistLogger(), poll_interval_sec=0.0)
+    assert runner_normal._handle_battle(cfg_guard.mirror.teams[0], floor=1) is None
+    assert client_normal.battle_actions == []
+    assert client_normal.battle_autos == [("damage", False), ("damage", True)]
+
+
+def test_loading_and_transition_skip_stall_and_map_clicks() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(mirror=MirrorConfig(run_count=1, auto_claim_achievements=False))
+
+    class LoadingClient:
+        def __init__(self, ui_seq: list[dict[str, Any]], mirror_seq: list[dict[str, Any]]) -> None:
+            self._ui_seq = list(ui_seq)
+            self._mirror_seq = list(mirror_seq)
+            self.clicks: list[tuple[str, str]] = []
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_ui(self) -> dict[str, Any]:
+            if len(self._ui_seq) > 1:
+                return dict(self._ui_seq.pop(0))
+            return dict(self._ui_seq[0])
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            if len(self._mirror_seq) > 1:
+                return dict(self._mirror_seq.pop(0))
+            return dict(self._mirror_seq[0])
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    dag_map = {
+        "available": True,
+        "isRunning": True,
+        "dungeonId": 1,
+        "currentFloor": 1,
+        "currentNodeId": 1,
+        "nodes": [
+            {"nodeId": 1, "floor": 1, "sector": 0, "encounter": 0, "nextNodes": [2]},
+            {"nodeId": 2, "floor": 1, "sector": 1, "encounter": 1, "nextNodes": []},
+        ],
+    }
+    # 4 LoadingScene ticks + 2 inTransition ticks (> stall_limit=3), then cleared
+    ui_seq = [
+        {"scene": "LoadingScene", "nav": {"inTransition": False}, "buttons": []},
+        {"scene": "LoadingScene", "nav": {"inTransition": False}, "buttons": []},
+        {"scene": "LoadingScene", "nav": {"inTransition": False}, "buttons": []},
+        {"scene": "LoadingScene", "nav": {"inTransition": False}, "buttons": []},
+        {"scene": "MirrorDungeonScene", "nav": {"inTransition": True}, "buttons": []},
+        {"scene": "MirrorDungeonScene", "nav": {"inTransition": True}, "buttons": []},
+        {"scene": "MirrorDungeonScene", "nav": {"inTransition": False}, "buttons": []},
+    ]
+    mirror_seq = [dag_map] * 6 + [{"isCleared": True}]
+    client = LoadingClient(ui_seq, mirror_seq)
+    code = MirrorDungeonRunner(
+        cfg,
+        client,
+        db,
+        AssistLogger(),
+        poll_interval_sec=0.0,
+        stall_limit=3,
+    ).run()
+    assert code == 0
+    # Clear button clicked, NO map node clicked during loading/transition
+    assert not any("Node_2" in p for p, _ in client.clicks)
+    assert any("ClearUI" in p for p, _ in client.clicks)
+
+
+def test_battle_scene_and_in_battle_prevent_stall_and_route_to_combat() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(mirror=MirrorConfig(run_count=1, auto_claim_achievements=False))
+
+    class BattleSceneClient:
+        def __init__(self, ui_scene: str, mirror_extra: dict[str, Any]) -> None:
+            self.ui_scene = ui_scene
+            self.mirror_seq = [
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, **mirror_extra},
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, **mirror_extra},
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, **mirror_extra},
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, **mirror_extra},
+                {"isCleared": True},
+            ]
+            self.battle_state_calls = 0
+            self.clicks: list[tuple[str, str]] = []
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_ui(self) -> dict[str, Any]:
+            return {"scene": self.ui_scene, "nav": {"inTransition": False}, "buttons": []}
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            if len(self.mirror_seq) > 1:
+                return dict(self.mirror_seq.pop(0))
+            return dict(self.mirror_seq[0])
+
+        def get_battle_state(self) -> dict[str, Any]:
+            self.battle_state_calls += 1
+            return {"phase": "RUN_BATTLE", "round": 1}
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    # Case A: BattleScene from /ui even when /mirror/state has no phase="BATTLE"
+    c_scene = BattleSceneClient("BattleScene", {})
+    assert MirrorDungeonRunner(cfg, c_scene, db, AssistLogger(), poll_interval_sec=0.0, stall_limit=2).run() == 0
+    assert c_scene.battle_state_calls == 4
+
+    # Case B: inBattle=True from /mirror/state even with generic scene
+    c_flag = BattleSceneClient("MirrorDungeonScene", {"inBattle": True})
+    assert MirrorDungeonRunner(cfg, c_flag, db, AssistLogger(), poll_interval_sec=0.0, stall_limit=2).run() == 0
+    assert c_flag.battle_state_calls == 4
+
+
+def test_login_scene_triggers_navigation_to_entrance() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(mirror=MirrorConfig(run_count=1, auto_claim_achievements=False))
+
+    class LoginFlowClient:
+        def __init__(self) -> None:
+            self.clicks: list[tuple[str, str]] = []
+            self._ui_seq = [
+                {
+                    "scene": "LoginScene",
+                    "nav": {"inTransition": False, "openPanels": [], "openPopups": []},
+                    "buttons": [
+                        {
+                            "path": "/[Script]LoginSceneManager/[Canvas]/Button_AllCacheClear",
+                            "name": "Button_AllCacheClear",
+                            "text": "Clear All Caches",
+                            "interactable": True,
+                        },
+                        {
+                            "path": "/[Script]LoginSceneManager/[Canvas]/[Trigger]TouchArea",
+                            "name": "[Trigger]TouchArea",
+                            "text": "Touch to Start",
+                            "interactable": True,
+                            "centerX": 960,
+                            "centerY": 540,
+                            "onScreen": True,
+                        },
+                    ],
+                },
+                {
+                    "scene": "MainUIScene",
+                    "nav": {"inTransition": False, "openPanels": ["MAINLOBBYUIPANEL"], "openPopups": []},
+                    "buttons": [
+                        {"path": "/[Script]LowerMenuButtonSlot (2)", "text": "Drive", "interactable": True},
+                    ],
+                },
+                {
+                    "scene": "MainUIScene",
+                    "nav": {"inTransition": False, "openPanels": ["CHAPTERSELECTIONUIPANEL"], "openPopups": []},
+                    "buttons": [
+                        {"path": "/[Button]EnterMirrorDungeon/[Rect]Items/[Button]DungeonBanner", "text": "Mirror Dungeon", "interactable": True},
+                    ],
+                },
+                {
+                    "scene": "MainUIScene",
+                    "nav": {"inTransition": False, "openPanels": ["MIRRORDUNGEONENTRANCESCROLLUIPANEL"], "openPopups": []},
+                    "buttons": [
+                        {"path": "MirrorDungeonEntranceScrollUIPanel/button_enter", "text": "Enter", "interactable": True},
+                    ],
+                },
+            ]
+            self._mirror_seq = [
+                {"available": False, "isRunning": True, "scene": "LoginScene"},
+                {"available": True, "isRunning": False, "scene": "MainUIScene"},
+                {"available": True, "isRunning": False, "scene": "MainUIScene"},
+                {"available": True, "isRunning": False, "scene": "MainUIScene"},
+                {"isCleared": True, "scene": "MirrorDungeonScene"},
+            ]
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_ui(self) -> dict[str, Any]:
+            if len(self._ui_seq) > 1:
+                return dict(self._ui_seq.pop(0))
+            return dict(self._ui_seq[0])
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            if len(self._mirror_seq) > 1:
+                return dict(self._mirror_seq.pop(0))
+            return dict(self._mirror_seq[0])
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    client = LoginFlowClient()
+    assert MirrorDungeonRunner(cfg, client, db, AssistLogger(), poll_interval_sec=0.0).run() == 0
+    paths = [p for p, _ in client.clicks]
+    assert not any("Button_AllCacheClear" in p for p in paths)
+    assert any("[Trigger]TouchArea" in p for p in paths)
+    assert any("LowerMenuButtonSlot (2)" in p for p in paths)
+    assert any("EnterMirrorDungeon" in p for p in paths)
+    assert "MirrorDungeonEntranceScrollUIPanel/button_enter" in paths

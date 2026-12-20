@@ -601,16 +601,21 @@ class MirrorDungeonRunner:
 
         return "completed"
 
-    def _ensure_at_entrance(self, mirror: dict[str, Any]) -> str:
+    def _ensure_at_entrance(
+        self,
+        mirror: dict[str, Any],
+        ui_payload: dict[str, Any] | None = None,
+    ) -> str:
         """Use ScreenNavigator to reach MirrorDungeonEntrance when outside an active run.
 
         Returns 'ready' when already at entrance, unknown, or inside an active-run barrier;
         'stepped' or 'wait' when a navigation action or wait occurred;
         'completed' when a reward popup was handled.
         """
-        if not hasattr(self.client, "get_ui"):
-            return "ready"
-        ui_payload = self.client.get_ui()
+        if ui_payload is None:
+            if not hasattr(self.client, "get_ui"):
+                return "ready"
+            ui_payload = self.client.get_ui()
         if not isinstance(ui_payload, dict):
             return "ready"
         nav = self._get_navigator()
@@ -1259,7 +1264,7 @@ class MirrorDungeonRunner:
                         if sid > 0:
                             self.logger.info("Combat", f"Round-1 solo defense for sinner {sid}.")
                             self.client.battle_action("defense", sinner_id=sid)
-                self.client.battle_auto(auto_mode, start_battle=True)
+                self.client.battle_auto("none", start_battle=True)
                 return None
 
             guard = evaluate_clash_guard(battle, self.cfg.mirror.clash_guard)
@@ -1267,7 +1272,7 @@ class MirrorDungeonRunner:
                 for sid in guard["sinner_ids"]:
                     self.logger.warning("Combat", f"Clash Guard: defending threatened sinner {sid}.")
                     self.client.battle_action("defense", sinner_id=sid)
-                self.client.battle_auto(auto_mode, start_battle=True)
+                self.client.battle_auto("none", start_battle=True)
             elif guard["action"] == "pause":
                 self.logger.warning("Combat", f"Clash Guard pause_on_fatal: {guard['reason']}")
                 self._emit_status("PAUSED · CLASH GUARD")
@@ -1332,6 +1337,31 @@ class MirrorDungeonRunner:
                     time.sleep(self.poll_interval_sec)
                 continue
 
+            ui_payload: dict[str, Any] | None = None
+            if hasattr(self.client, "get_ui"):
+                try:
+                    raw_ui = self.client.get_ui()
+                    if isinstance(raw_ui, dict):
+                        ui_payload = raw_ui
+                except BridgeBusyError:
+                    if self.poll_interval_sec > 0.0:
+                        time.sleep(self.poll_interval_sec)
+                    continue
+                except BridgeError:
+                    ui_payload = None
+
+            scene_low = str(
+                (ui_payload.get("scene") if isinstance(ui_payload, dict) else None)
+                or mirror.get("scene")
+                or ""
+            ).strip().lower()
+            nav_obj = ui_payload.get("nav") if isinstance(ui_payload, dict) else None
+            in_transition = isinstance(nav_obj, dict) and nav_obj.get("inTransition") is True
+            if "loading" in scene_low or in_transition:
+                if self.poll_interval_sec > 0.0:
+                    time.sleep(self.poll_interval_sec)
+                continue
+
             floor = _extract_int(mirror, "currentFloor", "floor", "floorNumber", "floor_number", default=1)
             cost = _extract_int(mirror, "cost", "_Cost", "currency", default=0)
             phase = _extract_str(mirror, "phase", "state", "screen", default="").upper()
@@ -1371,7 +1401,7 @@ class MirrorDungeonRunner:
             reward_popup = mirror.get("rewardPopup")
             if isinstance(reward_popup, dict) and reward_popup.get("active") is True:
                 self.logger.info("MD", f"Run #{run_idx + 1} rewardPopup active; evaluating exit reward policy.")
-                return self._handle_reward_popup(mirror)
+                return self._handle_reward_popup(mirror, ui_payload=ui_payload)
 
             # 2. Clear / Exit
             if is_cleared or phase in ("CLEAR", "EXIT", "MIRROR_CLEAR") or active_panel == "MirrorDungeonClearUI":
@@ -1386,38 +1416,35 @@ class MirrorDungeonRunner:
                 self.logger.info("MD", f"Run #{run_idx + 1} cleared cleanly.")
                 return "completed"
 
-            # 3. Entrance / Lobby (also catch suspended runs when live UI is still on MainUIScene)
+            # 3. Entrance / Lobby (also catch suspended runs when live UI is still on MainUIScene/LoginScene)
             at_main_ui_entrance = (
                 is_running is False
                 or phase in ("ENTRANCE", "LOBBY", "IDLE")
                 or active_panel == "MirrorDungeonEntranceScrollUIPanel"
             )
-            if not at_main_ui_entrance and not run_entered and hasattr(self.client, "get_ui"):
-                try:
-                    probe_ui = self.client.get_ui()
-                except BridgeError:
-                    probe_ui = None
-                if isinstance(probe_ui, dict):
-                    probe_scene = str(probe_ui.get("scene", "") or "").strip().lower()
-                    if "mainui" in probe_scene:
-                        probe_match = resolve_ui_graph(
-                            probe_ui, mirror, graph=self._get_navigator().graph
-                        )
-                        if probe_match.node == "MD_RewardPopup":
-                            return self._handle_reward_popup(mirror, ui_payload=probe_ui)
-                        if probe_match.node not in (
-                            "MD_StartBuff",
-                            "MD_StartGift",
-                            "MD_Observation",
-                            "MD_Formation",
-                        ):
-                            at_main_ui_entrance = True
+            if not at_main_ui_entrance and not run_entered and isinstance(ui_payload, dict):
+                probe_scene = str(ui_payload.get("scene", "") or "").strip().lower()
+                if "login" in probe_scene:
+                    at_main_ui_entrance = True
+                elif "mainui" in probe_scene:
+                    probe_match = resolve_ui_graph(
+                        ui_payload, mirror, graph=self._get_navigator().graph
+                    )
+                    if probe_match.node == "MD_RewardPopup":
+                        return self._handle_reward_popup(mirror, ui_payload=ui_payload)
+                    if probe_match.node not in (
+                        "MD_StartBuff",
+                        "MD_StartGift",
+                        "MD_Observation",
+                        "MD_Formation",
+                    ):
+                        at_main_ui_entrance = True
 
             if at_main_ui_entrance:
                 if run_entered and is_running is False and not remain_events:
                     self._emit_status("MD COMPLETE")
                     return "completed"
-                if run_entered and self._handle_ui_overlays():
+                if run_entered and self._handle_ui_overlays(ui_payload=ui_payload):
                     if self._fatal_error_detected:
                         return "stopped"
                     if self.poll_interval_sec > 0.0:
@@ -1425,7 +1452,7 @@ class MirrorDungeonRunner:
                     continue
                 if not run_entered:
                     try:
-                        nav_state = self._ensure_at_entrance(mirror)
+                        nav_state = self._ensure_at_entrance(mirror, ui_payload=ui_payload)
                     except BridgeBusyError:
                         nav_state = "wait"
                     if nav_state == "stopped":
@@ -1451,6 +1478,7 @@ class MirrorDungeonRunner:
                 enter_path = self._resolve_ui_button_path(
                     ("MirrorDungeonEntranceScrollUIPanel/button_enter", "button_enter"),
                     "MirrorDungeonEntranceScrollUIPanel/button_enter",
+                    ui_payload=ui_payload,
                 )
                 self.client.click_button(
                     path=enter_path,
@@ -1465,7 +1493,7 @@ class MirrorDungeonRunner:
 
             # 3b. Handle transient UI overlays (NetworkErrorPopup, FatalErrorPopup, EgoGiftInfoPopup, ReEntry, StageInfo, DungeonFormation)
             if not (remain_events and remain_events[0] in (2, 8)):
-                if self._handle_ui_overlays():
+                if self._handle_ui_overlays(ui_payload=ui_payload):
                     if self._fatal_error_detected:
                         return "stopped"
                     if self.poll_interval_sec > 0.0:
@@ -1504,8 +1532,10 @@ class MirrorDungeonRunner:
 
             # 6. Stall Watchdog for non-process UI states
             fingerprint = (floor, phase, active_panel, current_node_id, tuple(remain_events))
-            is_battle_playback = phase in ("BATTLE", "COMBAT") or bool(
-                mirror.get("inBattle", mirror.get("in_battle", False))
+            is_battle_playback = (
+                phase in ("BATTLE", "COMBAT")
+                or bool(mirror.get("inBattle", mirror.get("in_battle", False)))
+                or "battle" in scene_low
             )
             if not is_battle_playback:
                 if fingerprint == last_fingerprint:

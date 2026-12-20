@@ -738,11 +738,11 @@ def resolve_ui_graph(
             bound_buttons=_bind_ego_buttons(phase_node, payload, graph),
         )
 
-    # 4b. Login scene check
+    # 4b. Login scene check (before generic signature matching so Button_AllCacheClear is never matched)
     if scene_name.lower() == "loginscene":
         return UiNodeMatch(
             node="Login",
-            confidence=0.9,
+            confidence=0.98,
             source="scene",
             in_transition=False,
             is_active_run_barrier=False,

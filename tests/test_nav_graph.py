@@ -862,3 +862,43 @@ def test_v4_network_error_vs_fatal_error_popup() -> None:
     assert step.current_node == "FatalErrorPopup"
     assert step.status == NavStatus.UNREACHABLE
     client.click_button.assert_not_called()
+
+
+def test_login_scene_binds_touch_area_and_never_cache_clear() -> None:
+    graph = NavigationGraph.load_default()
+    login_ui = {
+        "scene": "LoginScene",
+        "nav": {"available": False, "inTransition": False, "openPanels": [], "openPopups": []},
+        "buttons": [
+            {
+                "path": "/[Script]LoginSceneManager/[Canvas]/Button_AllCacheClear",
+                "name": "Button_AllCacheClear",
+                "text": "Clear All Caches",
+                "interactable": True,
+                "onScreen": True,
+            },
+            {
+                "path": "/[Script]LoginSceneManager/[Canvas]/[Trigger]TouchArea",
+                "name": "[Trigger]TouchArea",
+                "text": "Touch to Start",
+                "interactable": True,
+                "centerX": 960,
+                "centerY": 540,
+                "onScreen": True,
+            },
+        ],
+    }
+    match = resolve_ui_graph(login_ui, graph=graph)
+    assert match.node == "Login"
+    assert match.confidence == 0.98
+    assert match.source == "scene"
+    assert "Lobby" in match.bound_buttons
+    assert "[Trigger]TouchArea" in match.bound_buttons["Lobby"]["path"]
+    assert "Button_AllCacheClear" not in match.bound_buttons["Lobby"]["path"]
+
+    path = graph.shortest_path("Login", "MirrorDungeonEntrance")
+    assert [(e.src, e.dst) for e in path] == [
+        ("Login", "Lobby"),
+        ("Lobby", "Drive"),
+        ("Drive", "MirrorDungeonEntrance"),
+    ]

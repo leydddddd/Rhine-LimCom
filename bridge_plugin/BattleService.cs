@@ -234,36 +234,13 @@ internal sealed class BattleService
                         }
                     }
 
-                    try
+                    var isAb = GetIsAbnormalityBattle(opCtrl, sc);
+                    if (!isAb && wantDefense)
                     {
-                        var isAb = false;
-                        try { isAb = opCtrl.IsAbnormalityBattle(); } catch { isAb = sc.StageType == global::STAGE_BATTLE_TYPE.Abnormality; }
+                        EnsureNormalDefenseSlotSelected(opCtrl, targetSlot, sinAction);
+                    }
 
-                        if (isAb)
-                        {
-                            targetSlot.UpdateStateForAb();
-                            try
-                            {
-                                var activeSinActions = opCtrl.GetActiveSinActionModelList();
-                                if (activeSinActions != null)
-                                {
-                                    opCtrl.UpdateAllSlotForAb(activeSinActions);
-                                }
-                            }
-                            catch
-                            {
-                            }
-                        }
-                        else
-                        {
-                            targetSlot.UpdateStateForNormal(false);
-                            try { opCtrl.UpdateAllSlotForNormal(false); } catch { }
-                        }
-                    }
-                    catch
-                    {
-                        // Visual refresh best-effort; model state already updated.
-                    }
+                    RefreshOperationSlots(opCtrl, targetSlot, isAb);
 
                     var isDefenseNow = sinAction.IsAlreadyEquipedDefense();
                     var curAction = sinAction.CurrentBattleAction;
@@ -285,7 +262,14 @@ internal sealed class BattleService
                     return;
                 }
 
-                // Future v2 Railway actions (e.g. target_part, ego_select) are accepted without HTTP error.
+                if (action is "ego" or "equip_ego" or "awaken_ego" or "overclock" or "overclock_ego" or "unequip_ego")
+                {
+                    ExecuteEgoBattleAction(writer, request, action, sc);
+                    writer.WriteEndObject();
+                    return;
+                }
+
+                // Future v2 Railway actions (e.g. target_part) are accepted without HTTP error.
                 writer.WriteBoolean("ok", false);
                 writer.WriteBoolean("supported", false);
                 writer.WriteString("reason", $"Action '{request.Action}' is reserved for v2 Refraction Railway.");
@@ -298,6 +282,304 @@ internal sealed class BattleService
 
             writer.WriteEndObject();
         }, initialCapacity: 512, indented: false);
+    }
+
+    private static bool GetIsAbnormalityBattle(NewOperationController opCtrl, global::StageController sc)
+    {
+        try { return opCtrl.IsAbnormalityBattle(); } catch { return sc.StageType == global::STAGE_BATTLE_TYPE.Abnormality; }
+    }
+
+    private static void EnsureNormalDefenseSlotSelected(
+        NewOperationController opCtrl,
+        NewOperationSinActionSlot targetSlot,
+        global::SinActionModel sinAction)
+    {
+        var curIsDef = false;
+        try
+        {
+            var cur = sinAction.CurrentBattleAction;
+            curIsDef = cur != null && cur.IsDefense();
+        }
+        catch
+        {
+            curIsDef = false;
+        }
+
+        if (sinAction.CurrentBattleAction != null && curIsDef)
+        {
+            return;
+        }
+
+        var firstSlot = targetSlot.FirstSinSlot;
+        if (!UnityLookup.IsUnityAlive(firstSlot))
+        {
+            return;
+        }
+
+        try { opCtrl.ChangeSlotSameSinAction(firstSlot); } catch { }
+        try
+        {
+            var afterChange = sinAction.CurrentBattleAction;
+            curIsDef = afterChange != null && afterChange.IsDefense();
+        }
+        catch
+        {
+            curIsDef = false;
+        }
+
+        if (sinAction.CurrentBattleAction == null || !curIsDef)
+        {
+            try { opCtrl.DrawSlot(firstSlot); } catch { }
+            try { opCtrl.RedrawSlot(firstSlot); } catch { }
+        }
+    }
+
+    private static void RefreshOperationSlots(
+        NewOperationController opCtrl,
+        NewOperationSinActionSlot targetSlot,
+        bool isAb)
+    {
+        try
+        {
+            if (isAb)
+            {
+                targetSlot.UpdateStateForAb();
+                try
+                {
+                    var activeSinActions = opCtrl.GetActiveSinActionModelList();
+                    if (activeSinActions != null)
+                    {
+                        opCtrl.UpdateAllSlotForAb(activeSinActions);
+                    }
+                }
+                catch
+                {
+                }
+            }
+            else
+            {
+                targetSlot.UpdateStateForNormal(false);
+                try { opCtrl.UpdateAllSlotForNormal(false); } catch { }
+            }
+        }
+        catch
+        {
+            // Visual refresh best-effort; model state already updated.
+        }
+    }
+
+    private static void ExecuteEgoBattleAction(
+        Utf8JsonWriter writer,
+        BattleActionRequest request,
+        string action,
+        global::StageController sc)
+    {
+        var opCtrl = UnityLookup.FindAny<NewOperationController>();
+        if (!UnityLookup.IsUnityAlive(opCtrl) || opCtrl!._sinActionSlotList == null)
+        {
+            writer.WriteBoolean("ok", false);
+            writer.WriteBoolean("supported", true);
+            writer.WriteString("reason", "NewOperationController or slot list unavailable");
+            return;
+        }
+
+        var targetSlot = FindTargetSinActionSlot(opCtrl._sinActionSlotList, request.SinnerId, request.SlotIndex);
+        if (!UnityLookup.IsUnityAlive(targetSlot) || targetSlot!.SinAction == null)
+        {
+            writer.WriteBoolean("ok", false);
+            writer.WriteBoolean("supported", true);
+            writer.WriteString("reason", $"Matching slot not found for sinnerId={request.SinnerId}, slotIndex={request.SlotIndex}");
+            return;
+        }
+
+        var sinAction = targetSlot.SinAction;
+        var unit = sinAction.UnitModel;
+        if (unit == null)
+        {
+            writer.WriteBoolean("ok", false);
+            writer.WriteBoolean("supported", true);
+            writer.WriteString("reason", "Target slot has no UnitModel");
+            return;
+        }
+
+        var isOverclock = action is "overclock" or "overclock_ego";
+        var isUnequip = action == "unequip_ego";
+        var egoList = unit.GetEgoModelList();
+
+        global::BattleEgoModel? targetEgo = null;
+        if (request.EgoId.HasValue && request.EgoId.Value > 0)
+        {
+            var reqId = request.EgoId.Value;
+            if (egoList != null)
+            {
+                for (var i = 0; i < egoList.Count; i++)
+                {
+                    var cand = egoList[i];
+                    if (cand == null) continue;
+                    var candId = 0;
+                    var awakenId = 0;
+                    var corrosionId = 0;
+                    try { candId = cand.ID; } catch { }
+                    try { awakenId = cand.AwakeningSkillModel != null ? cand.AwakeningSkillModel.GetID() : 0; } catch { }
+                    try { corrosionId = cand.CorrosionSkillModel != null ? cand.CorrosionSkillModel.GetID() : 0; } catch { }
+                    if (candId == reqId || awakenId == reqId || corrosionId == reqId)
+                    {
+                        targetEgo = cand;
+                        break;
+                    }
+                }
+            }
+
+            if (targetEgo == null)
+            {
+                writer.WriteBoolean("ok", false);
+                writer.WriteBoolean("supported", true);
+                writer.WriteString("reason", $"EGO {reqId} not found on sinner");
+                return;
+            }
+        }
+        else if (!isUnequip)
+        {
+            if (egoList != null)
+            {
+                for (var i = 0; i < egoList.Count; i++)
+                {
+                    var cand = egoList[i];
+                    if (cand == null) continue;
+                    var can = false;
+                    try { can = sinAction.CanEquipEgo(cand, isOverclock, isOverclock); } catch { }
+                    if (can)
+                    {
+                        targetEgo = cand;
+                        break;
+                    }
+                }
+            }
+
+            if (targetEgo == null)
+            {
+                writer.WriteBoolean("ok", false);
+                writer.WriteBoolean("supported", true);
+                writer.WriteString("reason", $"No equippable EGO available (overclock={isOverclock}): insufficient sin resources or invalid state");
+                return;
+            }
+        }
+        else if (egoList != null && egoList.Count > 0)
+        {
+            for (var i = 0; i < egoList.Count; i++)
+            {
+                if (egoList[i] != null)
+                {
+                    targetEgo = egoList[i];
+                    break;
+                }
+            }
+        }
+
+        var isAb = GetIsAbnormalityBattle(opCtrl, sc);
+        var egoId = 0;
+        var egoName = string.Empty;
+        if (targetEgo != null)
+        {
+            try { egoId = targetEgo.ID; } catch { }
+            try { egoName = targetEgo.ClassInfo != null ? (targetEgo.ClassInfo.GetEgoName() ?? string.Empty) : string.Empty; } catch { }
+        }
+
+        if (!isUnequip)
+        {
+            var canEquip = false;
+            try { canEquip = sinAction.CanEquipEgo(targetEgo!, isOverclock, isOverclock); } catch { }
+            if (!canEquip)
+            {
+                writer.WriteBoolean("ok", false);
+                writer.WriteBoolean("supported", true);
+                writer.WriteString("reason", $"Cannot equip EGO {egoId} (overclock={isOverclock}): insufficient sin resources or invalid state");
+                return;
+            }
+
+            var equippedViaOp = false;
+            try
+            {
+                opCtrl.NewEquipEgo(true, targetEgo!, sinAction, !isOverclock);
+                equippedViaOp = true;
+            }
+            catch
+            {
+                equippedViaOp = false;
+            }
+
+            if (!equippedViaOp)
+            {
+                sinAction.EquipEgoSin(targetEgo!, isOverclock, isOverclock);
+            }
+
+            var expectedSkillId = 0;
+            try
+            {
+                var expectedSkill = isOverclock ? targetEgo!.CorrosionSkillModel : targetEgo!.AwakeningSkillModel;
+                expectedSkillId = expectedSkill != null ? expectedSkill.GetID() : 0;
+            }
+            catch
+            {
+            }
+
+            if (!isAb && expectedSkillId > 0)
+            {
+                var actualSkillId = 0;
+                try { actualSkillId = sinAction.CurrentBattleAction?.Skill != null ? sinAction.CurrentBattleAction.Skill.GetID() : 0; } catch { }
+                if (actualSkillId != expectedSkillId && UnityLookup.IsUnityAlive(targetSlot.FirstSinSlot))
+                {
+                    try { opCtrl.ChangeSlotSameSinAction(targetSlot.FirstSinSlot); } catch { }
+                    try { actualSkillId = sinAction.CurrentBattleAction?.Skill != null ? sinAction.CurrentBattleAction.Skill.GetID() : 0; } catch { }
+                    if (actualSkillId != expectedSkillId)
+                    {
+                        try { opCtrl.DrawSlot(targetSlot.FirstSinSlot); } catch { }
+                    }
+                }
+            }
+        }
+        else
+        {
+            var unequippedViaOp = false;
+            if (targetEgo != null)
+            {
+                try
+                {
+                    opCtrl.NewEquipEgo(false, targetEgo, sinAction, true);
+                    unequippedViaOp = true;
+                }
+                catch
+                {
+                    unequippedViaOp = false;
+                }
+            }
+
+            if (!unequippedViaOp)
+            {
+                sinAction.UnEquipEgoSlot();
+            }
+        }
+
+        RefreshOperationSlots(opCtrl, targetSlot, isAb);
+
+        var curAction = sinAction.CurrentBattleAction;
+        var currentSkillId = 0;
+        var currentSkillName = string.Empty;
+        var currentActionIsDefense = false;
+        try { currentSkillId = curAction?.Skill != null ? curAction.Skill.GetID() : 0; } catch { }
+        try { currentSkillName = curAction?.Skill != null ? (curAction.Skill.GetSkillName() ?? string.Empty) : string.Empty; } catch { }
+        try { currentActionIsDefense = curAction != null && curAction.IsDefense(); } catch { }
+
+        writer.WriteBoolean("ok", true);
+        writer.WriteBoolean("supported", true);
+        writer.WriteNumber("sinnerId", unit.GetCharacterID());
+        writer.WriteNumber("slotInstanceId", sinAction.InstanceID);
+        writer.WriteNumber("egoId", egoId);
+        writer.WriteString("egoName", egoName);
+        writer.WriteBoolean("isOverclock", isOverclock);
+        writer.WriteNumber("currentSkillId", currentSkillId);
+        writer.WriteString("currentSkillName", currentSkillName);
+        writer.WriteBoolean("currentActionIsDefense", currentActionIsDefense);
     }
 
     private static NewOperationSinActionSlot? FindTargetSinActionSlot(
@@ -524,6 +806,67 @@ internal sealed class BattleService
         {
         }
 
+        var egoSnapshots = new List<(int EgoId, string EgoType, string Name, int AwakeningSkillId, int CorrosionSkillId, bool IsDefault, bool CanEquipAwaken, bool CanEquipOverclock)>();
+        if (!isEnemy)
+        {
+            try
+            {
+                global::SinActionModel? firstSinAction = null;
+                try
+                {
+                    var saList = u.GetSinActionList();
+                    if (saList != null && saList.Count > 0)
+                    {
+                        firstSinAction = saList[0];
+                    }
+                }
+                catch
+                {
+                }
+
+                var egoList = u.GetEgoModelList();
+                if (egoList != null)
+                {
+                    for (var e = 0; e < egoList.Count; e++)
+                    {
+                        var ego = egoList[e];
+                        if (ego == null) continue;
+                        try
+                        {
+                            var egoId = 0;
+                            var egoType = string.Empty;
+                            var egoName = string.Empty;
+                            var awakenId = 0;
+                            var corrosionId = 0;
+                            var isDefault = false;
+                            var canAwaken = false;
+                            var canOverclock = false;
+
+                            try { egoId = ego.ID; } catch { }
+                            try { egoType = ego.GetEgoType().ToString(); } catch { }
+                            try { egoName = ego.ClassInfo != null ? (ego.ClassInfo.GetEgoName() ?? string.Empty) : string.Empty; } catch { }
+                            try { awakenId = ego.AwakeningSkillModel != null ? ego.AwakeningSkillModel.GetID() : 0; } catch { }
+                            try { corrosionId = ego.CorrosionSkillModel != null ? ego.CorrosionSkillModel.GetID() : 0; } catch { }
+                            try { isDefault = ego.IsDefaultEgo(); } catch { }
+                            if (firstSinAction != null)
+                            {
+                                try { canAwaken = firstSinAction.CanEquipEgo(ego, false, false); } catch { }
+                                try { canOverclock = firstSinAction.CanEquipEgo(ego, true, true); } catch { }
+                            }
+
+                            egoSnapshots.Add((egoId, egoType, egoName, awakenId, corrosionId, isDefault, canAwaken, canOverclock));
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
         writer.WriteStartObject();
         try
         {
@@ -590,6 +933,27 @@ internal sealed class BattleService
             }
 
             writer.WriteEndArray();
+
+            if (!isEnemy)
+            {
+                writer.WriteStartArray("egos");
+                for (var e = 0; e < egoSnapshots.Count; e++)
+                {
+                    var ego = egoSnapshots[e];
+                    writer.WriteStartObject();
+                    writer.WriteNumber("egoId", ego.EgoId);
+                    writer.WriteString("egoType", ego.EgoType);
+                    writer.WriteString("name", ego.Name);
+                    writer.WriteNumber("awakeningSkillId", ego.AwakeningSkillId);
+                    writer.WriteNumber("corrosionSkillId", ego.CorrosionSkillId);
+                    writer.WriteBoolean("isDefault", ego.IsDefault);
+                    writer.WriteBoolean("canEquipAwaken", ego.CanEquipAwaken);
+                    writer.WriteBoolean("canEquipOverclock", ego.CanEquipOverclock);
+                    writer.WriteEndObject();
+                }
+
+                writer.WriteEndArray();
+            }
         }
         finally
         {

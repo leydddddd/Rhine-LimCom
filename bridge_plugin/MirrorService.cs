@@ -384,6 +384,19 @@ internal sealed class MirrorService
             writer.WriteStartObject();
             try
             {
+                var sceneName = string.Empty;
+                try { sceneName = UnityEngine.SceneManagement.SceneManager.GetActiveScene().name ?? string.Empty; } catch { }
+                var inBattle = false;
+                try
+                {
+                    var sc = global::StageController._instance;
+                    inBattle = sc != null && sc.IsStageRunning;
+                }
+                catch { }
+
+                writer.WriteString("scene", sceneName);
+                writer.WriteBoolean("inBattle", inBattle);
+
                 var udm = global::UserDataManager._instance;
                 var saveMgr = udm?._mirrorDungeonSaveDataManager;
                 var saveData = saveMgr?.CurrentRunning;

@@ -615,7 +615,7 @@
       "src": "Login",
       "dst": "Lobby",
       "kind": "navigate",
-      "button_path": "",
+      "button_path": "[Trigger]TouchArea",
       "button_text": "Touch to Start",
       "cost": 1.0,
       "description": "Enter MainUI Lobby from LoginScene."
