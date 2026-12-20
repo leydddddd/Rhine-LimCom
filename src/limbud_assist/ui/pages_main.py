@@ -31,6 +31,11 @@ def _first_present(mapping: dict[str, Any], *keys: str, default: Any = None) -> 
     return default
 
 
+def _nested_dict(mapping: dict[str, Any], key: str) -> dict[str, Any]:
+    val = mapping.get(key)
+    return val if isinstance(val, dict) else {}
+
+
 def _wrap_scroll(content: QWidget, parent: QWidget | None = None) -> QScrollArea:
     scroll = QScrollArea(parent)
     scroll.setWidgetResizable(True)
@@ -293,8 +298,17 @@ class MainTabPage(QWidget):
         if not isinstance(account, dict):
             return
 
-        enkephalin = _first_present(account, "enkephalin", "stamina", "currentStamina")
-        max_enk = _first_present(account, "maxEnkephalin", "maxStamina", "staminaMax")
+        user_info = _nested_dict(account, "userInfo")
+        enkephalin = _first_present(user_info, "enkephalin", "stamina")
+        if enkephalin is None:
+            enkephalin = _first_present(account, "enkephalin", "stamina", "currentStamina")
+        max_enk = _first_present(user_info, "maxEnkephalin", "maxStamina")
+        if max_enk is None:
+            max_enk = _first_present(account, "maxEnkephalin", "maxStamina", "staminaMax")
+        if isinstance(enkephalin, bool):
+            enkephalin = None
+        if isinstance(max_enk, bool):
+            max_enk = None
         if enkephalin is not None and max_enk is not None:
             self.enkephalin_label.setText(f"{enkephalin} / {max_enk}")
         elif enkephalin is not None:
@@ -302,11 +316,50 @@ class MainTabPage(QWidget):
         else:
             self.enkephalin_label.setText("--")
 
-        modules = _first_present(account, "modules", "enkephalinModules", "moduleCount")
+        currencies = _nested_dict(account, "currencies")
+        modules = _first_present(currencies, "enkephalinModules", "modules", "moduleCount")
+        if modules is None:
+            modules = _first_present(account, "modules", "enkephalinModules", "moduleCount")
+        if isinstance(modules, bool):
+            modules = None
         self.modules_label.setText(str(modules) if modules is not None else "--")
 
-        bp_level = _first_present(account, "bpLevel", "battlePassLevel", "passLevel")
-        bp_dot = _first_present(account, "bpRedDot", "hasBpRedDot", "battlePassRedDot", "passRedDot")
+        battle_pass = _nested_dict(account, "battlePass")
+        bp_level = _first_present(battle_pass, "level", "bpLevel")
+        if bp_level is None:
+            bp_level = _first_present(account, "bpLevel", "battlePassLevel", "passLevel")
+        if isinstance(bp_level, bool):
+            bp_level = None
+
+        bp_dot: bool | None = None
+        bp_flag_keys = (
+            "hasMissionRedDot",
+            "hasRewardRedDot",
+            "isExRewardExist",
+            "isOverLevelRewardRemain",
+            "dailyRedDot",
+            "weeklyRedDot",
+            "seasonRedDot",
+        )
+        seen_bp_signal = False
+        bp_claimable = False
+        for key in bp_flag_keys:
+            if key in battle_pass and battle_pass[key] is not None:
+                seen_bp_signal = True
+                if bool(battle_pass[key]):
+                    bp_claimable = True
+        claimable_mission_total = battle_pass.get("claimableMissionTotal")
+        if claimable_mission_total is not None and not isinstance(claimable_mission_total, bool):
+            seen_bp_signal = True
+            if isinstance(claimable_mission_total, (int, float)) and int(claimable_mission_total) > 0:
+                bp_claimable = True
+        if seen_bp_signal:
+            bp_dot = bp_claimable
+        else:
+            legacy_dot = _first_present(account, "bpRedDot", "hasBpRedDot", "battlePassRedDot", "passRedDot")
+            if isinstance(legacy_dot, bool):
+                bp_dot = legacy_dot
+
         if bp_level is not None or bp_dot is not None:
             lvl_str = f"Lv.{bp_level}" if bp_level is not None else "Lv.--"
             dot_str = "Claimable" if bp_dot is True else ("Clear" if bp_dot is False else "--")
@@ -314,27 +367,61 @@ class MainTabPage(QWidget):
         else:
             self.bp_label.setText("--")
 
-        mail_count = _first_present(account, "claimableMail", "mailCount", "unreadMail", "unclaimedMail")
+        mailbox = _nested_dict(account, "mailbox")
+        mail_count = _first_present(mailbox, "collectableCount")
+        if mail_count is None:
+            mail_count = _first_present(account, "claimableMail", "mailCount", "unreadMail", "unclaimedMail")
+        if isinstance(mail_count, bool):
+            mail_count = None
         self.mail_label.setText(str(mail_count) if mail_count is not None else "--")
 
-        md_bonus = _first_present(
-            account,
-            "mdWeeklyBonuses",
-            "weeklyBonuses",
-            "mirrorWeeklyBonuses",
-            "weeklyBonusCount",
-        )
-        self.md_bonus_label.setText(str(md_bonus) if md_bonus is not None else "--")
+        mirror_dungeon = _nested_dict(account, "mirrorDungeon")
+        md_rem = _first_present(mirror_dungeon, "weeklyBonusRemaining")
+        md_tot = _first_present(mirror_dungeon, "weeklyBonusTotal")
+        if isinstance(md_rem, bool):
+            md_rem = None
+        if isinstance(md_tot, bool):
+            md_tot = None
+        if md_rem is not None and md_tot is not None:
+            self.md_bonus_label.setText(f"{md_rem} / {md_tot}")
+        elif md_rem is not None:
+            self.md_bonus_label.setText(str(md_rem))
+        else:
+            md_bonus = _first_present(
+                account,
+                "mdWeeklyBonuses",
+                "weeklyBonuses",
+                "mirrorWeeklyBonuses",
+                "weeklyBonusCount",
+            )
+            if isinstance(md_bonus, bool):
+                md_bonus = None
+            self.md_bonus_label.setText(str(md_bonus) if md_bonus is not None else "--")
 
-        active_md = _first_present(
-            account,
-            "activeMd",
-            "activeMirrorDungeon",
-            "inMirrorDungeon",
-            "mirrorDungeonActive",
-        )
+        active_md = _first_present(mirror_dungeon, "isRunning")
+        if active_md is None:
+            active_md = _first_present(
+                account,
+                "activeMd",
+                "activeMirrorDungeon",
+                "inMirrorDungeon",
+                "mirrorDungeonActive",
+            )
         if isinstance(active_md, bool):
-            self.active_md_label.setText("In Progress" if active_md else "None")
+            if active_md:
+                details: list[str] = []
+                diff = mirror_dungeon.get("difficulty")
+                if isinstance(diff, str) and diff.strip():
+                    details.append(diff.strip())
+                floor = mirror_dungeon.get("currentFloor")
+                if not isinstance(floor, bool) and isinstance(floor, (int, float)) and int(floor) > 0:
+                    details.append(f"F{int(floor)}")
+                if details:
+                    self.active_md_label.setText(f"In Progress ({' '.join(details)})")
+                else:
+                    self.active_md_label.setText("In Progress")
+            else:
+                self.active_md_label.setText("None")
         elif active_md is not None:
             self.active_md_label.setText(str(active_md))
         else:

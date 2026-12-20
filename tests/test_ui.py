@@ -379,3 +379,116 @@ def test_mirror_presets_help_badges_and_collapsed_advanced_roundtrip(
         PATH_PRESETS["combat_heavy"][1]["HARD_BATTLE"]
     )
 
+
+def test_update_account_status_live_nested_and_legacy_flat(main_window: MainWindow) -> None:
+    page = main_window.main_page
+
+    # Live AccountService.cs nested payload
+    page.update_account_status(
+        {
+            "userInfo": {
+                "stamina": 85,
+                "enkephalin": 85,
+                "maxStamina": 140,
+                "maxEnkephalin": 140,
+            },
+            "currencies": {
+                "enkephalinModules": 17,
+                "enkephalinBoxes": 4,
+                "totalLunacy": 1200,
+                "paidLunacy": 200,
+                "freeLunacy": 1000,
+            },
+            "battlePass": {
+                "level": 60,
+                "exp": 5,
+                "dailyRedDot": False,
+                "weeklyRedDot": False,
+                "seasonRedDot": False,
+                "hasMissionRedDot": False,
+                "hasRewardRedDot": True,
+                "isExRewardExist": False,
+                "isOverLevelRewardRemain": False,
+                "claimableDailyCount": 0,
+                "claimableWeeklyCount": 0,
+                "claimableSeasonCount": 0,
+                "claimableMissionTotal": 0,
+            },
+            "mailbox": {"collectableCount": 0, "totalCount": 9},
+            "attendance": {"hasClaimableReward": False},
+            "mirrorDungeon": {
+                "isRunning": True,
+                "isEndDungeon": False,
+                "difficulty": "NORMAL",
+                "currentFloor": 2,
+                "currentNodeId": 10,
+                "cost": 300,
+                "weeklyBonusRemaining": 2,
+                "weeklyBonusTotal": 3,
+                "achievementRedDot": False,
+            },
+        }
+    )
+    assert page.enkephalin_label.text() == "85 / 140"
+    assert page.modules_label.text() == "17"
+    assert page.bp_label.text() == "Lv.60 (Claimable)"
+    assert page.mail_label.text() == "0"
+    assert page.md_bonus_label.text() == "2 / 3"
+    assert page.active_md_label.text() == "In Progress (NORMAL F2)"
+
+    # Nested Clear + floor-only running + not running cases
+    page.update_account_status(
+        {
+            "battlePass": {
+                "level": 61,
+                "hasMissionRedDot": False,
+                "hasRewardRedDot": False,
+                "isExRewardExist": False,
+                "isOverLevelRewardRemain": False,
+                "dailyRedDot": False,
+                "weeklyRedDot": False,
+                "seasonRedDot": False,
+                "claimableMissionTotal": 0,
+            },
+            "currencies": {"enkephalinModules": True},
+            "mirrorDungeon": {
+                "isRunning": True,
+                "difficulty": "",
+                "currentFloor": 2,
+                "weeklyBonusRemaining": 1,
+            },
+        }
+    )
+    assert page.bp_label.text() == "Lv.61 (Clear)"
+    assert page.modules_label.text() == "--"
+    assert page.md_bonus_label.text() == "1"
+    assert page.active_md_label.text() == "In Progress (F2)"
+
+    page.update_account_status(
+        {
+            "mirrorDungeon": {"isRunning": False, "weeklyBonusRemaining": 0, "weeklyBonusTotal": 3},
+        }
+    )
+    assert page.md_bonus_label.text() == "0 / 3"
+    assert page.active_md_label.text() == "None"
+
+    # Legacy flat payload fallback
+    page.update_account_status(
+        {
+            "enkephalin": 40,
+            "maxEnkephalin": 120,
+            "modules": 8,
+            "bpLevel": 30,
+            "bpRedDot": False,
+            "claimableMail": 3,
+            "mdWeeklyBonuses": 2,
+            "activeMd": True,
+        }
+    )
+    assert page.enkephalin_label.text() == "40 / 120"
+    assert page.modules_label.text() == "8"
+    assert page.bp_label.text() == "Lv.30 (Clear)"
+    assert page.mail_label.text() == "3"
+    assert page.md_bonus_label.text() == "2"
+    assert page.active_md_label.text() == "In Progress"
+

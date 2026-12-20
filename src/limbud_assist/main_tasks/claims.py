@@ -18,18 +18,23 @@ def _pending_count(account: dict[str, Any], keys: tuple[str, ...], nested_keys: 
         if isinstance(sub, dict):
             sources.append(sub)
 
+    best = 0
     for src in sources:
         for key in keys:
             val = src.get(key)
             if val is None:
                 continue
             if isinstance(val, bool):
-                return 1 if val else 0
-            if isinstance(val, (int, float)):
-                return max(0, int(val))
-            if isinstance(val, (list, tuple, dict)):
-                return len(val)
-    return 0
+                candidate = 1 if val else 0
+            elif isinstance(val, (int, float)):
+                candidate = max(0, int(val))
+            elif isinstance(val, (list, tuple, dict)):
+                candidate = len(val)
+            else:
+                continue
+            if candidate > best:
+                best = candidate
+    return best
 
 
 class AutoClaimRunner:
@@ -64,6 +69,14 @@ class AutoClaimRunner:
                     "mission_red_dot",
                     "claimableMissions",
                     "claimable_missions",
+                    "claimableMissionTotal",
+                    "claimableDailyCount",
+                    "claimableWeeklyCount",
+                    "claimableSeasonCount",
+                    "hasMissionRedDot",
+                    "dailyRedDot",
+                    "weeklyRedDot",
+                    "seasonRedDot",
                 ),
                 ("battlePass", "battle_pass", "missions"),
             )
@@ -98,6 +111,9 @@ class AutoClaimRunner:
                     "claimable_rewards",
                     "exRewardRedDot",
                     "ex_reward_red_dot",
+                    "hasRewardRedDot",
+                    "isExRewardExist",
+                    "isOverLevelRewardRemain",
                 ),
                 ("battlePass", "battle_pass"),
             )
@@ -133,6 +149,7 @@ class AutoClaimRunner:
                     "mailboxCount",
                     "mailRedDot",
                     "mail_red_dot",
+                    "collectableCount",
                 ),
                 ("mailbox", "mail"),
             )
@@ -158,6 +175,7 @@ class AutoClaimRunner:
                     "attendanceRedDot",
                     "attendance_red_dot",
                     "claimableAttendance",
+                    "hasClaimableReward",
                 ),
                 ("attendance", "attendanceRewardData"),
             )

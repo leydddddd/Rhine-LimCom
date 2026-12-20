@@ -338,3 +338,88 @@ def test_daily_routine_navigates_to_lobby_when_on_other_screen() -> None:
     code = DailyRoutineRunner(cfg, client, MasterDB(), AssistLogger(), poll_interval_sec=0.0).run()
     assert code == 0
     assert ("[Button]Back", "Back") in client.clicks
+
+
+def test_auto_claim_with_live_nested_account_service_schema() -> None:
+    logger = AssistLogger()
+    cfg = AutoClaimConfig(
+        bp_missions=True,
+        bp_rewards=True,
+        mail=True,
+        attendance=True,
+        md_achievements=True,
+    )
+
+    # Case 1: Full nested AccountService.cs payload where mailbox.totalCount=5 but collectableCount=0
+    client = FakeMainClient(
+        account={
+            "userInfo": {"stamina": 90, "enkephalin": 90, "maxStamina": 140, "maxEnkephalin": 140},
+            "currencies": {"enkephalinModules": 12, "enkephalinBoxes": 3, "totalLunacy": 500, "paidLunacy": 100, "freeLunacy": 400},
+            "battlePass": {
+                "level": 45,
+                "exp": 7,
+                "dailyRedDot": False,
+                "weeklyRedDot": False,
+                "seasonRedDot": False,
+                "hasMissionRedDot": True,
+                "hasRewardRedDot": True,
+                "isExRewardExist": False,
+                "isOverLevelRewardRemain": False,
+                "claimableDailyCount": 2,
+                "claimableWeeklyCount": 1,
+                "claimableSeasonCount": 0,
+                "claimableMissionTotal": 3,
+            },
+            "mailbox": {"collectableCount": 0, "totalCount": 5},
+            "attendance": {"hasClaimableReward": True},
+            "mirrorDungeon": {
+                "isRunning": True,
+                "isEndDungeon": False,
+                "difficulty": "NORMAL",
+                "currentFloor": 2,
+                "currentNodeId": 14,
+                "cost": 250,
+                "weeklyBonusRemaining": 2,
+                "weeklyBonusTotal": 3,
+                "achievementRedDot": True,
+            },
+        }
+    )
+
+    result = AutoClaimRunner(cfg, client, logger).run()
+    assert result["ok"] is True
+    assert result["claimed"] == ["bp_missions", "bp_rewards", "attendance", "md_achievements"]
+    assert result["skipped"] == ["mail"]
+    assert not any("UnsealMails" in text for _, text in client.clicks)
+    assert any("BattlePassMissionRewardAll" in text for _, text in client.clicks)
+    assert any("BattlePassRewardAll" in text for _, text in client.clicks)
+    assert any("AttendancePopup/_claimBtn" in path for path, _ in client.clicks)
+
+    # Case 2: claimableMissionTotal=0 must NOT mask hasMissionRedDot=True; collectableCount=2 claims mail
+    client_red_dot = FakeMainClient(
+        account={
+            "battlePass": {
+                "level": 50,
+                "exp": 0,
+                "claimableDailyCount": 0,
+                "claimableWeeklyCount": 0,
+                "claimableSeasonCount": 0,
+                "claimableMissionTotal": 0,
+                "dailyRedDot": False,
+                "weeklyRedDot": False,
+                "seasonRedDot": False,
+                "hasMissionRedDot": True,
+                "hasRewardRedDot": False,
+                "isExRewardExist": False,
+                "isOverLevelRewardRemain": True,
+            },
+            "mailbox": {"collectableCount": 2, "totalCount": 4},
+            "attendance": {"hasClaimableReward": False},
+            "mirrorDungeon": {"achievementRedDot": False},
+        }
+    )
+
+    res_red_dot = AutoClaimRunner(cfg, client_red_dot, logger).run()
+    assert res_red_dot["ok"] is True
+    assert res_red_dot["claimed"] == ["bp_missions", "bp_rewards", "mail"]
+    assert set(res_red_dot["skipped"]) == {"attendance", "md_achievements"}
