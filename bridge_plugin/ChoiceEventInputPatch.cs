@@ -8,22 +8,49 @@ using UnityEngine;
 namespace LimbudBridge;
 
 /// <summary>
-/// Isolated consume-once Harmony postfix on ChoiceEventDescriptionInput.IsProgressKeyDown()
-/// so background-mode ChoiceEvent narration waits (WaitMouseInput) advance cleanly without
-/// requiring window focus or OS mouse/keyboard input.
+/// Isolated consume-once Harmony prefix on ChoiceEventDescriptionInput._WaitMouseInput_d__0.MoveNext()
+/// so background-mode ChoiceEvent narration waits advance cleanly without requiring window focus
+/// or OS mouse/keyboard input. Patches the iterator's virtual MoveNext() rather than the private
+/// static IsProgressKeyDown() helper, which IL2CPP/MSVC inlines into MoveNext().
 /// </summary>
 internal static class ChoiceEventInputPatch
 {
     private const string HarmonyId = "local.limbud.bridge.choiceeventinput";
+    private const string TargetDescription = "ChoiceEventDescriptionInput._WaitMouseInput_d__0.MoveNext";
     private const int DefaultTtlFrames = 30;
 
     private static Harmony? _harmony;
     private static int _pending;
     private static int _expiresAtFrame;
     private static int _consumedCount;
+    private static int _moveNextTicks;
+    private static int _lastMoveNextFrame;
 
     public static bool IsPatchInstalled { get; private set; }
     public static int ConsumedCount => Volatile.Read(ref _consumedCount);
+    public static int MoveNextTicks => Volatile.Read(ref _moveNextTicks);
+    public static string PatchedTarget { get; private set; } = string.Empty;
+
+    public static bool IsWaitingMouseInput
+    {
+        get
+        {
+            if (Volatile.Read(ref _moveNextTicks) <= 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                var delta = Time.frameCount - Volatile.Read(ref _lastMoveNextFrame);
+                return delta >= 0 && delta <= 2;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
 
     public static void Install(ManualLogSource? log)
     {
@@ -34,31 +61,36 @@ internal static class ChoiceEventInputPatch
 
         try
         {
-            var target = AccessTools.Method(typeof(ChoiceEventDescriptionInput), "IsProgressKeyDown");
+            var iteratorType = typeof(ChoiceEventDescriptionInput._WaitMouseInput_d__0);
+            var target = AccessTools.Method(iteratorType, "MoveNext");
             if (target == null)
             {
-                log?.LogWarning("ChoiceEventInputPatch: ChoiceEventDescriptionInput.IsProgressKeyDown not found; background advance patch disabled.");
+                log?.LogWarning($"ChoiceEventInputPatch: {TargetDescription} not found; background advance patch disabled.");
                 IsPatchInstalled = false;
+                PatchedTarget = string.Empty;
                 return;
             }
 
-            var postfix = AccessTools.Method(typeof(ChoiceEventInputPatch), nameof(IsProgressKeyDownPostfix));
-            if (postfix == null)
+            var prefix = AccessTools.Method(typeof(ChoiceEventInputPatch), nameof(MoveNextPrefix));
+            if (prefix == null)
             {
-                log?.LogWarning("ChoiceEventInputPatch: postfix method lookup failed.");
+                log?.LogWarning("ChoiceEventInputPatch: prefix method lookup failed.");
                 IsPatchInstalled = false;
+                PatchedTarget = string.Empty;
                 return;
             }
 
             var harmony = new Harmony(HarmonyId);
-            harmony.Patch(target, postfix: new HarmonyMethod(postfix));
+            harmony.Patch(target, prefix: new HarmonyMethod(prefix));
             _harmony = harmony;
             IsPatchInstalled = true;
-            log?.LogInfo("ChoiceEventInputPatch: installed postfix on ChoiceEventDescriptionInput.IsProgressKeyDown.");
+            PatchedTarget = TargetDescription;
+            log?.LogInfo($"ChoiceEventInputPatch: installed prefix on {PatchedTarget} ({iteratorType.FullName}.{target.Name}).");
         }
         catch (Exception ex)
         {
             IsPatchInstalled = false;
+            PatchedTarget = string.Empty;
             log?.LogWarning($"ChoiceEventInputPatch: failed to install Harmony patch: {ex.Message}");
         }
     }
@@ -66,6 +98,8 @@ internal static class ChoiceEventInputPatch
     public static void Uninstall(ManualLogSource? log)
     {
         Interlocked.Exchange(ref _pending, 0);
+        Volatile.Write(ref _lastMoveNextFrame, 0);
+        Volatile.Write(ref _moveNextTicks, 0);
 
         if (_harmony == null && !IsPatchInstalled)
         {
@@ -85,11 +119,12 @@ internal static class ChoiceEventInputPatch
         {
             _harmony = null;
             IsPatchInstalled = false;
+            PatchedTarget = string.Empty;
         }
     }
 
     /// <summary>
-    /// Arm a single consume-once progress-key pulse expiring after <paramref name="ttlFrames"/> frames.
+    /// Arm a single consume-once progress pulse expiring after <paramref name="ttlFrames"/> frames.
     /// Must be called on the Unity main thread.
     /// </summary>
     public static void Pulse(int ttlFrames = DefaultTtlFrames)
@@ -99,24 +134,43 @@ internal static class ChoiceEventInputPatch
         Interlocked.Exchange(ref _pending, 1);
     }
 
-    private static void IsProgressKeyDownPostfix(ref bool __result)
+    private static void MoveNextPrefix(ChoiceEventDescriptionInput._WaitMouseInput_d__0? __instance)
     {
-        if (Interlocked.Exchange(ref _pending, 0) == 0)
-        {
-            return;
-        }
-
         try
         {
-            if (Time.frameCount <= Volatile.Read(ref _expiresAtFrame))
+            var currentFrame = Time.frameCount;
+            Volatile.Write(ref _lastMoveNextFrame, currentFrame);
+            Interlocked.Increment(ref _moveNextTicks);
+
+            if (__instance == null ||
+                __instance.Pointer == IntPtr.Zero ||
+                __instance.__1__state != 1)
             {
-                __result = true;
+                return;
+            }
+
+            var displayClass = __instance.__8__1;
+            if (displayClass == null || displayClass.Pointer == IntPtr.Zero)
+            {
+                return;
+            }
+
+            if (Interlocked.Exchange(ref _pending, 0) == 0)
+            {
+                return;
+            }
+
+            if (currentFrame <= Volatile.Read(ref _expiresAtFrame))
+            {
+                displayClass.isInputByButton = true;
+                __instance._isMouseButtonDown_5__2 = true;
+                __instance._isMouseButtonUp_5__3 = true;
                 Interlocked.Increment(ref _consumedCount);
             }
         }
         catch
         {
-            // Never disrupt game coroutine on unexpected frameCount access.
+            // Never disrupt game coroutine on unexpected IL2CPP/Unity state.
         }
     }
 }

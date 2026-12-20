@@ -81,6 +81,8 @@ internal sealed class MirrorService
                     writer.WriteBoolean("hasBoxProgressButton", false);
                     writer.WriteBoolean("inputPatchInstalled", ChoiceEventInputPatch.IsPatchInstalled);
                     writer.WriteNumber("inputPatchConsumedCount", ChoiceEventInputPatch.ConsumedCount);
+                    writer.WriteNumber("waitMoveNextTicks", ChoiceEventInputPatch.MoveNextTicks);
+                    writer.WriteBoolean("isWaitingMouseInput", ChoiceEventInputPatch.IsWaitingMouseInput);
                     writer.WriteString("reason", "ChoiceEventController is not active");
                     writer.WriteEndObject();
                     return;
@@ -276,10 +278,11 @@ internal sealed class MirrorService
 
                 if (!progressInvoked && ChoiceEventInputPatch.IsPatchInstalled)
                 {
-                    attempted.Add("ChoiceEventDescriptionInput.IsProgressKeyDown");
+                    const string patchTarget = "ChoiceEventDescriptionInput._WaitMouseInput_d__0.MoveNext";
+                    attempted.Add(patchTarget);
                     ChoiceEventInputPatch.Pulse();
                     progressInvoked = true;
-                    method = "ChoiceEventDescriptionInput.IsProgressKeyDown";
+                    method = patchTarget;
                 }
 
                 var ok = progressInvoked || skippedText;
@@ -303,6 +306,8 @@ internal sealed class MirrorService
                 writer.WriteBoolean("hasBoxProgressButton", hasBoxProgressButton);
                 writer.WriteBoolean("inputPatchInstalled", ChoiceEventInputPatch.IsPatchInstalled);
                 writer.WriteNumber("inputPatchConsumedCount", ChoiceEventInputPatch.ConsumedCount);
+                writer.WriteNumber("waitMoveNextTicks", ChoiceEventInputPatch.MoveNextTicks);
+                writer.WriteBoolean("isWaitingMouseInput", ChoiceEventInputPatch.IsWaitingMouseInput);
                 writer.WriteString("reason", ok ? string.Empty : "No active ChoiceEvent narration progress button available");
             }
             catch (Exception ex)
@@ -318,6 +323,8 @@ internal sealed class MirrorService
                 writer.WriteBoolean("hasBoxProgressButton", false);
                 writer.WriteBoolean("inputPatchInstalled", ChoiceEventInputPatch.IsPatchInstalled);
                 writer.WriteNumber("inputPatchConsumedCount", ChoiceEventInputPatch.ConsumedCount);
+                writer.WriteNumber("waitMoveNextTicks", ChoiceEventInputPatch.MoveNextTicks);
+                writer.WriteBoolean("isWaitingMouseInput", ChoiceEventInputPatch.IsWaitingMouseInput);
                 writer.WriteString("reason", ex.Message);
             }
 
@@ -1227,6 +1234,7 @@ internal sealed class MirrorService
                 writer.WriteString("confirmButtonKind", string.Empty);
                 writer.WriteBoolean("isResultPhase", false);
                 writer.WriteBoolean("isPersonalitySelectionActive", false);
+                writer.WriteBoolean("isWaitingMouseInput", ChoiceEventInputPatch.IsWaitingMouseInput);
                 writer.WriteStartArray("options");
                 writer.WriteEndArray();
                 writer.WriteStartArray("personalities");
@@ -1393,6 +1401,7 @@ internal sealed class MirrorService
             writer.WriteString("confirmButtonKind", confirmButtonKind);
             writer.WriteBoolean("isResultPhase", isResultPhase);
             writer.WriteBoolean("isPersonalitySelectionActive", isPersonalitySelectionActive);
+            writer.WriteBoolean("isWaitingMouseInput", ChoiceEventInputPatch.IsWaitingMouseInput);
 
             writer.WriteStartArray("options");
             try
