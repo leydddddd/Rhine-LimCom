@@ -140,7 +140,7 @@ internal static class ChoiceEventInputPatch
         Interlocked.Exchange(ref _pending, 1);
     }
 
-    private static void MoveNextPrefix(ChoiceEventDescriptionInput._WaitMouseInput_d__0? __instance)
+    private static bool MoveNextPrefix(ChoiceEventDescriptionInput._WaitMouseInput_d__0? __instance, ref bool __result)
     {
         try
         {
@@ -150,7 +150,7 @@ internal static class ChoiceEventInputPatch
 
             if (__instance == null || __instance.Pointer == IntPtr.Zero)
             {
-                return;
+                return true;
             }
 
             var state = __instance.__1__state;
@@ -162,12 +162,12 @@ internal static class ChoiceEventInputPatch
 
             if (state <= 0)
             {
-                return;
+                return true;
             }
 
             if (Interlocked.Exchange(ref _pending, 0) == 0)
             {
-                return;
+                return true;
             }
 
             if (currentFrame <= Volatile.Read(ref _expiresAtFrame))
@@ -179,12 +179,26 @@ internal static class ChoiceEventInputPatch
 
                 __instance._isMouseButtonDown_5__2 = true;
                 __instance._isMouseButtonUp_5__3 = true;
+
+                try
+                {
+                    __instance.handler?.OnNextDescription();
+                }
+                catch
+                {
+                }
+
+                __instance.__1__state = -1;
+                __result = false;
                 Interlocked.Increment(ref _consumedCount);
+                return false;
             }
         }
         catch
         {
             // Never disrupt game coroutine on unexpected IL2CPP/Unity state.
         }
+
+        return true;
     }
 }
