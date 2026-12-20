@@ -79,6 +79,8 @@ public sealed class Plugin : BasePlugin
         RuntimeHostBehaviour.Initialize(_dispatcher, _speedController, OnShutdown);
         _hostBehaviour = AddComponent<RuntimeHostBehaviour>();
 
+        ChoiceEventInputPatch.Install(Log);
+
         _httpServer = new LocalHttpServer(
             port,
             TimeSpan.FromMilliseconds(timeoutMs),
@@ -125,6 +127,15 @@ public sealed class Plugin : BasePlugin
         if (Interlocked.Exchange(ref _shutdownOnce, 1) != 0)
         {
             return;
+        }
+
+        try
+        {
+            ChoiceEventInputPatch.Uninstall(_log);
+        }
+        catch (Exception ex)
+        {
+            _log?.LogWarning($"Error uninstalling ChoiceEventInputPatch: {ex.Message}");
         }
 
         try

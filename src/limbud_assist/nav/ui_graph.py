@@ -276,6 +276,21 @@ def _lookup_node_from_candidates(
 
 
 def _detect_network_error_popup(ui_payload: dict[str, Any]) -> bool:
+    raw_buttons = ui_payload.get("buttons", ())
+    if isinstance(raw_buttons, list):
+        for btn in raw_buttons:
+            if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                continue
+            path = str(btn.get("path", "") or "").strip().lower()
+            if "errorui" in path and "[button]retry" in path:
+                return True
+    return False
+
+
+def _detect_fatal_error_popup(ui_payload: dict[str, Any]) -> bool:
+    """Detect a non-retryable ErrorUI overlay (visible without an interactable Retry button)."""
+    if _detect_network_error_popup(ui_payload):
+        return False
     raw_panels = ui_payload.get("activePanels", ())
     if isinstance(raw_panels, list):
         for panel in raw_panels:
@@ -288,10 +303,12 @@ def _detect_network_error_popup(ui_payload: dict[str, Any]) -> bool:
     raw_buttons = ui_payload.get("buttons", ())
     if isinstance(raw_buttons, list):
         for btn in raw_buttons:
-            if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+            if not isinstance(btn, dict):
                 continue
             path = str(btn.get("path", "") or "").strip().lower()
-            if "[rect]errorui" in path and "[button]retry" in path:
+            if "[rect]errorui" in path and (
+                "[button]report" in path or "[button]quit" in path or btn.get("interactable", True) is not False
+            ):
                 return True
     return False
 
@@ -606,7 +623,7 @@ def resolve_ui_graph(
             active_popups=tuple(popup_labels),
         )
 
-    # 1. Popup precedence (NetworkErrorPopup overrides everything so transient errors auto-retry)
+    # 1. Popup precedence (NetworkErrorPopup auto-retries; FatalErrorPopup pauses safely without Quit)
     if _detect_network_error_popup(payload):
         return UiNodeMatch(
             node="NetworkErrorPopup",
@@ -617,6 +634,18 @@ def resolve_ui_graph(
             active_panels=tuple(panel_labels),
             active_popups=tuple(popup_labels),
             bound_buttons=_bind_ego_buttons("NetworkErrorPopup", payload, graph),
+        )
+
+    if _detect_fatal_error_popup(payload):
+        return UiNodeMatch(
+            node="FatalErrorPopup",
+            confidence=0.99,
+            source="popup",
+            in_transition=False,
+            is_active_run_barrier=False,
+            active_panels=tuple(panel_labels),
+            active_popups=tuple(popup_labels),
+            bound_buttons={},
         )
 
     popup_node = _lookup_node_from_candidates(popup_cands, _POPUP_TYPE_TO_NODE, graph, "popup_types")

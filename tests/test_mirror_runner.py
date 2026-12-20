@@ -932,3 +932,270 @@ def test_runner_handles_reward_popup_to_list_and_claim() -> None:
         ("/Canvas/ElementListUIPopup/[Button]Confirm", "Confirm"),
         ("/Canvas/BattlePassLevelExpPopup/[Button]Confirm", "Confirm"),
     ]
+
+
+def test_v4_handle_event_phases_post_commence_and_continue() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(mirror=MirrorConfig(run_count=1, auto_claim_achievements=False))
+
+    class EventClient:
+        def __init__(self) -> None:
+            self.clicks: list[tuple[str, str]] = []
+            self.advances = 0
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+        def advance_choice_event(self) -> dict[str, Any]:
+            self.advances += 1
+            return {"ok": True}
+
+        def get_ui(self) -> dict[str, Any]:
+            return {"scene": "MirrorDungeonScene", "buttons": []}
+
+    client = EventClient()
+    runner = MirrorDungeonRunner(cfg, client, db, AssistLogger(), poll_interval_sec=0.0)
+
+    # Step 3: narration wait (no options, no personalities) -> advance_choice_event
+    runner._handle_event(
+        {
+            "choiceEvent": {
+                "active": True,
+                "eventId": 9001,
+                "confirmButtonPath": "/Choice/Confirm",
+                "confirmButtonText": "Commence",
+                "confirmButtonKind": "judgement",
+                "confirmButtonInteractable": False,
+                "isResultPhase": False,
+                "isPersonalitySelectionActive": False,
+                "options": [],
+                "personalities": [],
+            }
+        },
+        floor=1,
+    )
+    assert client.advances == 1
+    assert client.clicks == []
+
+    # Step 4: personality selection active -> picks highest successRate non-cantSelect sinner + Commence
+    personalities = [
+        {"index": 0, "sinnerId": 1, "successRate": 0.99, "isSelected": False, "cantSelect": True, "buttonPath": "/Choice/P0"},
+        {"index": 1, "sinnerId": 7, "successRate": 0.85, "isSelected": False, "cantSelect": False, "buttonPath": "/Choice/P1"},
+    ]
+    runner._handle_event(
+        {
+            "choiceEvent": {
+                "active": True,
+                "eventId": 9001,
+                "confirmButtonPath": "/Choice/JudgeBtn",
+                "confirmButtonText": "Commence",
+                "confirmButtonKind": "judgement",
+                "confirmButtonInteractable": False,
+                "isResultPhase": False,
+                "isPersonalitySelectionActive": True,
+                "options": [],
+                "personalities": personalities,
+            }
+        },
+        floor=1,
+    )
+    assert client.clicks == [("/Choice/P1", "Sinner_7"), ("/Choice/JudgeBtn", "Commence")]
+    client.clicks.clear()
+
+    # Step 4b: sinner already selected + Commence interactable -> clicks Commence only
+    runner._handle_event(
+        {
+            "choiceEvent": {
+                "active": True,
+                "eventId": 9001,
+                "confirmButtonPath": "/Choice/JudgeBtn",
+                "confirmButtonText": "Commence",
+                "confirmButtonKind": "judgement",
+                "confirmButtonInteractable": True,
+                "isResultPhase": False,
+                "isPersonalitySelectionActive": True,
+                "options": [],
+                "personalities": [
+                    {"index": 1, "sinnerId": 7, "successRate": 0.85, "isSelected": True, "cantSelect": False, "buttonPath": "/Choice/P1"},
+                ],
+            }
+        },
+        floor=1,
+    )
+    assert client.clicks == [("/Choice/JudgeBtn", "Commence")]
+    client.clicks.clear()
+
+    # Step 5: post-Commence narration with 12 stale personalities & isPersonalitySelectionActive=False -> advance_choice_event
+    runner._handle_event(
+        {
+            "choiceEvent": {
+                "active": True,
+                "eventId": 9001,
+                "confirmButtonPath": "",
+                "confirmButtonText": "",
+                "confirmButtonKind": "",
+                "confirmButtonInteractable": False,
+                "isResultPhase": True,
+                "isPersonalitySelectionActive": False,
+                "options": [],
+                "personalities": personalities,
+            }
+        },
+        floor=1,
+    )
+    assert client.advances == 2
+    assert client.clicks == []
+
+    # Step 5b: Continue button ready -> clicks confirmButtonPath directly
+    runner._handle_event(
+        {
+            "choiceEvent": {
+                "active": True,
+                "eventId": 9001,
+                "confirmButtonPath": "/Choice/ResultConfirm",
+                "confirmButtonText": "Continue",
+                "confirmButtonKind": "result",
+                "confirmButtonInteractable": True,
+                "isResultPhase": True,
+                "isPersonalitySelectionActive": False,
+                "options": [],
+                "personalities": personalities,
+            }
+        },
+        floor=1,
+    )
+    assert client.clicks == [("/Choice/ResultConfirm", "Continue")]
+    assert client.advances == 2
+
+
+def test_v4_get_available_modules_currencies_and_fallbacks() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(mirror=MirrorConfig(run_count=1, auto_claim_achievements=False))
+
+    class AcctClient:
+        def __init__(self, payload: dict[str, Any]) -> None:
+            self._payload = payload
+
+        def get_account(self) -> dict[str, Any]:
+            return self._payload
+
+    assert MirrorDungeonRunner(cfg, AcctClient({"currencies": {"enkephalinModules": 11}}), db, AssistLogger())._get_available_modules() == 11
+    assert MirrorDungeonRunner(cfg, AcctClient({"enkephalinModules": 7}), db, AssistLogger())._get_available_modules() == 7
+    assert MirrorDungeonRunner(cfg, AcctClient({"enkephalin": {"modules": 5}}), db, AssistLogger())._get_available_modules() == 5
+    assert MirrorDungeonRunner(cfg, AcctClient({"moduleCount": 3}), db, AssistLogger())._get_available_modules() == 3
+    assert MirrorDungeonRunner(cfg, AcctClient({"currencies": {"enkephalinModules": True}, "modules": 4}), db, AssistLogger())._get_available_modules() == 4
+
+    # Sibling check: enkephalin._extract_int reads currencies.enkephalinModules / enkephalinBoxes
+    from limbud_assist.main_tasks.enkephalin import _extract_int as enk_extract_int
+
+    live_acct = {"currencies": {"enkephalinModules": 11, "enkephalinBoxes": 9}}
+    assert enk_extract_int(live_acct, "modules", "enkephalinModules") == 11
+    assert enk_extract_int(live_acct, "boxes", "enkephalinBoxes") == 9
+
+
+def test_v4_fatal_error_popup_pauses_without_clicking_quit_and_ego_info_exact_path() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(mirror=MirrorConfig(run_count=1, auto_claim_achievements=False))
+
+    class FatalUiClient:
+        def __init__(self, ui_payload: dict[str, Any], mirror_payload: dict[str, Any]) -> None:
+            self.ui_payload = ui_payload
+            self.mirror_payload = mirror_payload
+            self.clicks: list[tuple[str, str]] = []
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_ui(self) -> dict[str, Any]:
+            return dict(self.ui_payload)
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            return dict(self.mirror_payload)
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    fatal_ui = {
+        "scene": "MirrorDungeonScene",
+        "activePanels": [{"kind": "UIPopup", "typeName": "ErrorUI", "path": "/APIRequester/Canvas/NetworkingUI/[Rect]ErrorUI", "isOpened": True}],
+        "buttons": [
+            {
+                "path": "/APIRequester/Canvas/NetworkingUI/[Rect]ErrorUI/[Image]Frame/[Layout]ButtonsLayout/[Button]Report",
+                "name": "[Button]Report",
+                "text": "Report",
+                "interactable": True,
+            },
+            {
+                "path": "/APIRequester/Canvas/NetworkingUI/[Rect]ErrorUI/[Image]Frame/[Layout]ButtonsLayout/[Button]Quit",
+                "name": "[Button]Quit",
+                "text": "Quit",
+                "interactable": True,
+            },
+        ],
+    }
+
+    statuses: list[str] = []
+    logs: list[str] = []
+    in_run_client = FatalUiClient(fatal_ui, {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1})
+    code = MirrorDungeonRunner(
+        cfg,
+        in_run_client,
+        db,
+        AssistLogger(on_line=logs.append),
+        on_status=statuses.append,
+        poll_interval_sec=0.0,
+    ).run()
+    assert code == 0
+    assert in_run_client.clicks == []
+    assert "PAUSED · ERROR UI" in statuses
+    assert any("Non-retryable Limbus ErrorUI" in line for line in logs)
+
+    entrance_client = FatalUiClient(fatal_ui, {"available": False, "isRunning": False})
+    statuses2: list[str] = []
+    code2 = MirrorDungeonRunner(
+        cfg,
+        entrance_client,
+        db,
+        AssistLogger(),
+        on_status=statuses2.append,
+        poll_interval_sec=0.0,
+    ).run()
+    assert code2 == 0
+    assert entrance_client.clicks == []
+    assert "PAUSED · ERROR UI" in statuses2
+
+    # MD_EgoGiftInfoPopup uses exact ThickBlackBase path even when background BattleReward Confirm is present
+    overlay_ui = {
+        "scene": "MirrorDungeonScene",
+        "buttons": [
+            {
+                "path": "/Canvas/MirrorDungeonBattleRewardCardPopup/Button_Confirm",
+                "name": "Button_Confirm",
+                "text": "Confirm",
+                "interactable": True,
+            },
+            {
+                "path": "/Canvas/EgoGiftInfoPopup/MainPanel/[Button]ThickBlackBase",
+                "name": "[Button]ThickBlackBase",
+                "text": "",
+                "interactable": True,
+            },
+        ],
+    }
+    gift_client = FatalUiClient(overlay_ui, {"available": True, "isRunning": True, "dungeonId": 1})
+    runner = MirrorDungeonRunner(cfg, gift_client, db, AssistLogger(), poll_interval_sec=0.0)
+    assert runner._handle_ui_overlays(overlay_ui) is True
+    assert gift_client.clicks == [("/Canvas/EgoGiftInfoPopup/MainPanel/[Button]ThickBlackBase", "")]
+
+    # SelectEgoGiftPanel Confirm does not bleed onto background BattleRewardCardPopup/Button_Confirm
+    gift_client.clicks.clear()
+    runner._handle_process_event(4, {"offeredGifts": [101]}, TeamProfile(primary_archetype="Burn"), floor=1)
+    assert not any("BattleRewardCardPopup" in p for p, _ in gift_client.clicks)

@@ -800,3 +800,65 @@ def test_live_v3_loading_scene_and_md_popups() -> None:
     assert _score_button_for_edge(exact_seg, edge) == 850
     assert _score_button_for_edge(colliding, edge) == 500
     assert cat_match is not None
+
+
+def test_v4_network_error_vs_fatal_error_popup() -> None:
+    graph = NavigationGraph.load_default()
+    assert "FatalErrorPopup" in graph.nodes
+    assert graph.outgoing("FatalErrorPopup") == ()
+
+    # With interactable Retry -> NetworkErrorPopup
+    retry_ui = {
+        "scene": "MirrorDungeonScene",
+        "activePanels": [{"kind": "UIPopup", "typeName": "ErrorUI", "path": "/APIRequester/Canvas/NetworkingUI/[Rect]ErrorUI", "isOpened": True}],
+        "buttons": [
+            {
+                "path": "/APIRequester/Canvas/NetworkingUI/[Rect]ErrorUI/[Image]Frame/[Layout]ButtonsLayout/[Button]Retry",
+                "name": "[Button]Retry",
+                "text": "Retry",
+                "interactable": True,
+            },
+            {
+                "path": "/APIRequester/Canvas/NetworkingUI/[Rect]ErrorUI/[Image]Frame/[Layout]ButtonsLayout/[Button]Quit",
+                "name": "[Button]Quit",
+                "text": "Quit",
+                "interactable": True,
+            },
+        ],
+    }
+    retry_match = resolve_ui_graph(retry_ui, graph=graph)
+    assert retry_match.node == "NetworkErrorPopup"
+    assert "Lobby" in retry_match.bound_buttons
+
+    # Without interactable Retry (Report/Quit only) -> FatalErrorPopup with no bound buttons / no Quit edge
+    fatal_ui = {
+        "scene": "MirrorDungeonScene",
+        "activePanels": [{"kind": "UIPopup", "typeName": "ErrorUI", "path": "/APIRequester/Canvas/NetworkingUI/[Rect]ErrorUI", "isOpened": True}],
+        "buttons": [
+            {
+                "path": "/APIRequester/Canvas/NetworkingUI/[Rect]ErrorUI/[Image]Frame/[Layout]ButtonsLayout/[Button]Report",
+                "name": "[Button]Report",
+                "text": "Report",
+                "interactable": True,
+            },
+            {
+                "path": "/APIRequester/Canvas/NetworkingUI/[Rect]ErrorUI/[Image]Frame/[Layout]ButtonsLayout/[Button]Quit",
+                "name": "[Button]Quit",
+                "text": "Quit",
+                "interactable": True,
+            },
+        ],
+    }
+    fatal_match = resolve_ui_graph(fatal_ui, graph=graph)
+    assert fatal_match.node == "FatalErrorPopup"
+    assert fatal_match.source == "popup"
+    assert fatal_match.bound_buttons == {}
+
+    client = MagicMock()
+    client.get_ui.return_value = fatal_ui
+    client.get_mirror_state.return_value = {"available": True, "isRunning": True}
+    nav = ScreenNavigator(graph, client)
+    step = nav.step_toward("MirrorDungeonEntrance")
+    assert step.current_node == "FatalErrorPopup"
+    assert step.status == NavStatus.UNREACHABLE
+    client.click_button.assert_not_called()

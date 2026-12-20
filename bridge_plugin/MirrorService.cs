@@ -79,6 +79,8 @@ internal sealed class MirrorService
                     writer.WriteEndArray();
                     writer.WriteBoolean("hasControllerProgressButton", false);
                     writer.WriteBoolean("hasBoxProgressButton", false);
+                    writer.WriteBoolean("inputPatchInstalled", ChoiceEventInputPatch.IsPatchInstalled);
+                    writer.WriteNumber("inputPatchConsumedCount", ChoiceEventInputPatch.ConsumedCount);
                     writer.WriteString("reason", "ChoiceEventController is not active");
                     writer.WriteEndObject();
                     return;
@@ -272,6 +274,14 @@ internal sealed class MirrorService
                     }
                 }
 
+                if (!progressInvoked && ChoiceEventInputPatch.IsPatchInstalled)
+                {
+                    attempted.Add("ChoiceEventDescriptionInput.IsProgressKeyDown");
+                    ChoiceEventInputPatch.Pulse();
+                    progressInvoked = true;
+                    method = "ChoiceEventDescriptionInput.IsProgressKeyDown";
+                }
+
                 var ok = progressInvoked || skippedText;
                 if (string.IsNullOrEmpty(method))
                 {
@@ -291,6 +301,8 @@ internal sealed class MirrorService
                 writer.WriteEndArray();
                 writer.WriteBoolean("hasControllerProgressButton", hasControllerProgressButton);
                 writer.WriteBoolean("hasBoxProgressButton", hasBoxProgressButton);
+                writer.WriteBoolean("inputPatchInstalled", ChoiceEventInputPatch.IsPatchInstalled);
+                writer.WriteNumber("inputPatchConsumedCount", ChoiceEventInputPatch.ConsumedCount);
                 writer.WriteString("reason", ok ? string.Empty : "No active ChoiceEvent narration progress button available");
             }
             catch (Exception ex)
@@ -304,6 +316,8 @@ internal sealed class MirrorService
                 writer.WriteEndArray();
                 writer.WriteBoolean("hasControllerProgressButton", false);
                 writer.WriteBoolean("hasBoxProgressButton", false);
+                writer.WriteBoolean("inputPatchInstalled", ChoiceEventInputPatch.IsPatchInstalled);
+                writer.WriteNumber("inputPatchConsumedCount", ChoiceEventInputPatch.ConsumedCount);
                 writer.WriteString("reason", ex.Message);
             }
 
@@ -1209,6 +1223,10 @@ internal sealed class MirrorService
             if (!active)
             {
                 writer.WriteNumber("eventId", 0);
+                writer.WriteBoolean("confirmButtonInteractable", false);
+                writer.WriteString("confirmButtonKind", string.Empty);
+                writer.WriteBoolean("isResultPhase", false);
+                writer.WriteBoolean("isPersonalitySelectionActive", false);
                 writer.WriteStartArray("options");
                 writer.WriteEndArray();
                 writer.WriteStartArray("personalities");
@@ -1228,25 +1246,33 @@ internal sealed class MirrorService
 
             var confirmButtonPath = string.Empty;
             var confirmButtonText = string.Empty;
+            var confirmButtonKind = string.Empty;
+            var confirmButtonInteractable = false;
             try
             {
-                ChoiceConfirmButton? confirmBtn = null;
                 var choiceConfirm = controller!._choiceSectionUI?.btn_Judgement;
-                if (UnityLookup.IsUnityAlive(choiceConfirm) &&
-                    choiceConfirm!.gameObject.activeInHierarchy &&
-                    choiceConfirm.IsOpened())
+                var resultConfirm = controller._resultSectionUI?.btn_confirm;
+                var (choiceOpen, choiceInteractable) = EvaluateConfirmButton(choiceConfirm);
+                var (resultOpen, resultInteractable) = EvaluateConfirmButton(resultConfirm);
+
+                ChoiceConfirmButton? confirmBtn = null;
+                if (resultOpen && resultInteractable && !(choiceOpen && choiceInteractable))
+                {
+                    confirmBtn = resultConfirm;
+                    confirmButtonKind = "result";
+                    confirmButtonInteractable = true;
+                }
+                else if (choiceOpen)
                 {
                     confirmBtn = choiceConfirm;
+                    confirmButtonKind = "judgement";
+                    confirmButtonInteractable = choiceInteractable;
                 }
-                else
+                else if (resultOpen)
                 {
-                    var resultConfirm = controller._resultSectionUI?.btn_confirm;
-                    if (UnityLookup.IsUnityAlive(resultConfirm) &&
-                        resultConfirm!.gameObject.activeInHierarchy &&
-                        resultConfirm.IsOpened())
-                    {
-                        confirmBtn = resultConfirm;
-                    }
+                    confirmBtn = resultConfirm;
+                    confirmButtonKind = "result";
+                    confirmButtonInteractable = resultInteractable;
                 }
 
                 if (UnityLookup.IsUnityAlive(confirmBtn))
@@ -1265,8 +1291,108 @@ internal sealed class MirrorService
             {
             }
 
+            var isResultPhase = string.Equals(confirmButtonKind, "result", StringComparison.Ordinal);
+            if (!isResultPhase)
+            {
+                try
+                {
+                    var resUi = controller!._resultSectionUI;
+                    if (UnityLookup.IsUnityAlive(resUi) &&
+                        UnityLookup.IsUnityAlive(resUi!.gameObject) &&
+                        resUi.gameObject.activeInHierarchy &&
+                        UnityLookup.IsVisibleInCanvasGroups(resUi.transform))
+                    {
+                        isResultPhase = true;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            var pMgr = UnityLookup.IsUnityAlive(controller!._personalityChoiceButtonManager)
+                ? controller._personalityChoiceButtonManager
+                : controller._choiceSectionUI?.PersonalityChoiceButtonManager;
+            var pMgrOpenForSelection = false;
+            try
+            {
+                if (UnityLookup.IsUnityAlive(pMgr) &&
+                    UnityLookup.IsUnityAlive(pMgr!.gameObject) &&
+                    pMgr.gameObject.activeInHierarchy &&
+                    UnityLookup.IsVisibleInCanvasGroups(pMgr.transform))
+                {
+                    var cgOk = !UnityLookup.IsUnityAlive(pMgr.cg_self) ||
+                               (pMgr.cg_self.alpha > 0.05f && pMgr.cg_self.interactable);
+                    var sectionOk = pMgr._currentSectionType == PERSONALITY_CHOICE_PROGRESSING_SECTION.CHOICE;
+                    pMgrOpenForSelection = cgOk && sectionOk;
+                }
+            }
+            catch
+            {
+            }
+
+            var activePersonalityEntries = new List<(int Index, int SinnerId, float SuccessRate, bool IsSelected, bool CantSelect, string BtnPath, int Cx, int Cy)>();
+            try
+            {
+                var pButtons = UnityLookup.IsUnityAlive(pMgr) ? pMgr!._personalityChoiceButtons : null;
+                if (pButtons != null)
+                {
+                    for (var i = 0; i < pButtons.Count; i++)
+                    {
+                        var pBtn = pButtons[i];
+                        if (!UnityLookup.IsUnityAlive(pBtn) || !pBtn!.gameObject.activeInHierarchy)
+                        {
+                            continue;
+                        }
+
+                        var sinnerId = 0;
+                        var successRate = 0f;
+                        var isSelected = false;
+                        var cantSelect = false;
+                        var btnPath = string.Empty;
+                        var cx = 0;
+                        var cy = 0;
+                        try
+                        {
+                            var unit = pBtn.UnitModel;
+                            if (unit != null)
+                            {
+                                try { sinnerId = unit.GetCharacterID(); } catch { }
+                            }
+
+                            try { successRate = pBtn.SuccessRate; } catch { }
+                            try { isSelected = pBtn.IsSelected(); } catch { }
+                            try { cantSelect = pBtn.CantSelectButton(); } catch { }
+
+                            var targetTransform = UnityLookup.IsUnityAlive(pBtn._trigger)
+                                ? pBtn._trigger.transform
+                                : pBtn.transform;
+                            btnPath = UnityLookup.GetHierarchyPath(targetTransform);
+                            (cx, cy, _, _) = UnityLookup.GetScreenBounds(targetTransform);
+                        }
+                        catch
+                        {
+                            continue;
+                        }
+
+                        activePersonalityEntries.Add((i, sinnerId, successRate, isSelected, cantSelect, btnPath, cx, cy));
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            var isPersonalitySelectionActive = !isResultPhase &&
+                                               pMgrOpenForSelection &&
+                                               activePersonalityEntries.Count > 0;
+
             writer.WriteString("confirmButtonPath", confirmButtonPath);
             writer.WriteString("confirmButtonText", confirmButtonText);
+            writer.WriteBoolean("confirmButtonInteractable", confirmButtonInteractable);
+            writer.WriteString("confirmButtonKind", confirmButtonKind);
+            writer.WriteBoolean("isResultPhase", isResultPhase);
+            writer.WriteBoolean("isPersonalitySelectionActive", isPersonalitySelectionActive);
 
             writer.WriteStartArray("options");
             try
@@ -1314,61 +1440,19 @@ internal sealed class MirrorService
             writer.WriteStartArray("personalities");
             try
             {
-                var pMgr = UnityLookup.IsUnityAlive(controller._personalityChoiceButtonManager)
-                    ? controller._personalityChoiceButtonManager
-                    : controller._choiceSectionUI?.PersonalityChoiceButtonManager;
-                var pButtons = UnityLookup.IsUnityAlive(pMgr) ? pMgr!._personalityChoiceButtons : null;
-                if (pButtons != null)
+                for (var i = 0; i < activePersonalityEntries.Count; i++)
                 {
-                    for (var i = 0; i < pButtons.Count; i++)
-                    {
-                        var pBtn = pButtons[i];
-                        if (!UnityLookup.IsUnityAlive(pBtn) || !pBtn!.gameObject.activeInHierarchy)
-                        {
-                            continue;
-                        }
-
-                        var sinnerId = 0;
-                        var successRate = 0f;
-                        var isSelected = false;
-                        var cantSelect = false;
-                        var btnPath = string.Empty;
-                        var cx = 0;
-                        var cy = 0;
-                        try
-                        {
-                            var unit = pBtn.UnitModel;
-                            if (unit != null)
-                            {
-                                try { sinnerId = unit.GetCharacterID(); } catch { }
-                            }
-
-                            try { successRate = pBtn.SuccessRate; } catch { }
-                            try { isSelected = pBtn.IsSelected(); } catch { }
-                            try { cantSelect = pBtn.CantSelectButton(); } catch { }
-
-                            var targetTransform = UnityLookup.IsUnityAlive(pBtn._trigger)
-                                ? pBtn._trigger.transform
-                                : pBtn.transform;
-                            btnPath = UnityLookup.GetHierarchyPath(targetTransform);
-                            (cx, cy, _, _) = UnityLookup.GetScreenBounds(targetTransform);
-                        }
-                        catch
-                        {
-                            continue;
-                        }
-
-                        writer.WriteStartObject();
-                        writer.WriteNumber("index", i);
-                        writer.WriteNumber("sinnerId", sinnerId);
-                        JsonWriterHelpers.WriteFiniteNumber(writer, "successRate", successRate);
-                        writer.WriteBoolean("isSelected", isSelected);
-                        writer.WriteBoolean("cantSelect", cantSelect);
-                        writer.WriteString("buttonPath", btnPath);
-                        writer.WriteNumber("centerX", cx);
-                        writer.WriteNumber("centerY", cy);
-                        writer.WriteEndObject();
-                    }
+                    var p = activePersonalityEntries[i];
+                    writer.WriteStartObject();
+                    writer.WriteNumber("index", p.Index);
+                    writer.WriteNumber("sinnerId", p.SinnerId);
+                    JsonWriterHelpers.WriteFiniteNumber(writer, "successRate", p.SuccessRate);
+                    writer.WriteBoolean("isSelected", p.IsSelected);
+                    writer.WriteBoolean("cantSelect", p.CantSelect);
+                    writer.WriteString("buttonPath", p.BtnPath);
+                    writer.WriteNumber("centerX", p.Cx);
+                    writer.WriteNumber("centerY", p.Cy);
+                    writer.WriteEndObject();
                 }
             }
             finally
@@ -1385,6 +1469,50 @@ internal sealed class MirrorService
         {
             writer.WriteEndObject();
         }
+    }
+
+    private static (bool IsOpen, bool IsInteractable) EvaluateConfirmButton(ChoiceConfirmButton? btn)
+    {
+        if (!UnityLookup.IsUnityAlive(btn) || !UnityLookup.IsUnityAlive(btn!.gameObject) || !btn.gameObject.activeInHierarchy)
+        {
+            return (false, false);
+        }
+
+        var isOpen = false;
+        try { isOpen = btn.IsOpened(); } catch { }
+        if (!isOpen)
+        {
+            return (false, false);
+        }
+
+        var cgOk = true;
+        try
+        {
+            cgOk = !UnityLookup.IsUnityAlive(btn.cg_self) || btn.cg_self.alpha > 0.05f;
+        }
+        catch
+        {
+            cgOk = false;
+        }
+
+        var targetTransform = UnityLookup.IsUnityAlive(btn.btn_confirm) ? btn.btn_confirm.transform : btn.transform;
+        var visOk = cgOk && UnityLookup.IsVisibleInCanvasGroups(targetTransform);
+        var innerOk = true;
+        try
+        {
+            if (UnityLookup.IsUnityAlive(btn.btn_confirm))
+            {
+                innerOk = btn.btn_confirm.gameObject.activeInHierarchy &&
+                          btn.btn_confirm.interactable &&
+                          btn.btn_confirm.IsAvailable();
+            }
+        }
+        catch
+        {
+            innerOk = false;
+        }
+
+        return (true, visOk && innerOk);
     }
 
     private static void WriteBattleRewardPopup(Utf8JsonWriter writer, global::MirrorDungeonBattleRewardPopup? popup)
@@ -1439,9 +1567,34 @@ internal sealed class MirrorService
                             desc = UnityLookup.IsUnityAlive(card.tmp_rewardContent) ? (card.tmp_rewardContent.text ?? string.Empty) : string.Empty;
                             if (models != null && i < models.Count && models[i] != null)
                             {
-                                rewardType = UnityLookup.TryGetMember(models[i], "rewardType")?.ToString() ?? string.Empty;
-                                var lvlObj = UnityLookup.TryGetMember(models[i], "level");
-                                if (lvlObj is int l) level = l;
+                                var model = models[i]!;
+                                try
+                                {
+                                    rewardType = model.GetRewardType().ToString();
+                                }
+                                catch
+                                {
+                                    rewardType = UnityLookup.TryInvoke(model, "GetRewardType")?.ToString()
+                                                 ?? UnityLookup.TryGetMember(model, "rewardType")?.ToString()
+                                                 ?? string.Empty;
+                                }
+
+                                try
+                                {
+                                    var staticData = model._rewardStaticData;
+                                    if (staticData != null)
+                                    {
+                                        level = staticData.RewardLevel;
+                                    }
+                                }
+                                catch
+                                {
+                                    var staticObj = UnityLookup.TryGetMember(model, "_rewardStaticData");
+                                    var lvlObj = UnityLookup.TryGetMember(staticObj, "RewardLevel")
+                                                 ?? UnityLookup.TryGetMember(staticObj, "rewardLV")
+                                                 ?? UnityLookup.TryGetMember(model, "level");
+                                    if (lvlObj is int l) level = l;
+                                }
                             }
 
                             btnPath = UnityLookup.IsUnityAlive(card.btn_slot)

@@ -15,7 +15,7 @@ _HARD_LUNACY_DAILY_CAP = 3
 
 def _extract_int(payload: dict[str, Any], *keys: str, default: int = 0) -> int:
     sources: list[dict[str, Any]] = [payload]
-    for nested_key in ("userInfo", "user_info", "items", "staminaInfo"):
+    for nested_key in ("currencies", "userInfo", "user_info", "items", "staminaInfo"):
         nested = payload.get(nested_key)
         if isinstance(nested, dict):
             sources.append(nested)

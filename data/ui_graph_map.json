@@ -340,6 +340,16 @@
       "popup_types": [],
       "phase_types": []
     },
+    "FatalErrorPopup": {
+      "kind": "popup",
+      "description": "Non-retryable networking or game error overlay (no Retry button; never click Quit).",
+      "signature_paths": [
+        "[Rect]ErrorUI/[Image]Frame/[Layout]ButtonsLayout/[Button]Report"
+      ],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
     "MD_ReEntryPopup": {
       "kind": "popup",
       "description": "Mirror Dungeon suspended run resume/cancel confirmation popup.",

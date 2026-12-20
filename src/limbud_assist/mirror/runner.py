@@ -26,7 +26,7 @@ from limbud_assist.mirror.policies import (
 from limbud_assist.mirror.shop import plan_shop_action
 from limbud_assist.nav.graph import NavigationGraph, ResolvedLocation
 from limbud_assist.nav.navigator import NavStatus, ScreenNavigator
-from limbud_assist.nav.ui_graph import resolve_ui_graph
+from limbud_assist.nav.ui_graph import _detect_fatal_error_popup, resolve_ui_graph
 
 MIRROR_DUNGEON_PROCESS_TYPES: dict[int, str] = {
     1: "SelectStartEgoGiftAsCategory",
@@ -303,6 +303,7 @@ class MirrorDungeonRunner:
         self.navigator = navigator
         self._default_nav: ScreenNavigator | None = None
         self._last_status: str | None = None
+        self._fatal_error_detected = False
 
     def _get_navigator(self) -> ScreenNavigator:
         if self.navigator is not None:
@@ -406,7 +407,18 @@ class MirrorDungeonRunner:
             self.client.click_button(path=str(retry_btn.get("path", "")), text="Retry")
             return True
 
-        gift_info_btn = _find_btn("egogiftinfopopup", "thickblackbase")
+        if _detect_fatal_error_popup(ui):
+            self._fatal_error_detected = True
+            self.logger.error(
+                "MD",
+                "Non-retryable Limbus ErrorUI detected; pausing safely without clicking Quit.",
+            )
+            self._emit_status("PAUSED · ERROR UI")
+            return True
+
+        gift_info_btn = _find_btn("egogiftinfopopup/mainpanel", "[button]thickblackbase")
+        if gift_info_btn is None:
+            gift_info_btn = _find_btn("egogiftinfopopup", "thickblackbase")
         if gift_info_btn is not None:
             self.logger.info("MD", "Dismissing EgoGiftInfoPopup.")
             self.client.click_button(path=str(gift_info_btn.get("path", "")), text="")
@@ -445,6 +457,15 @@ class MirrorDungeonRunner:
             return None
         if not isinstance(acct, dict):
             return None
+        currencies = acct.get("currencies")
+        if isinstance(currencies, dict):
+            for key in ("enkephalinModules", "modules", "moduleCount"):
+                val = currencies.get(key)
+                if isinstance(val, int) and not isinstance(val, bool):
+                    return val
+        val = acct.get("enkephalinModules")
+        if isinstance(val, int) and not isinstance(val, bool):
+            return val
         enk = acct.get("enkephalin")
         if isinstance(enk, dict):
             for key in ("modules", "moduleCount", "module"):
@@ -594,6 +615,14 @@ class MirrorDungeonRunner:
             return "ready"
         nav = self._get_navigator()
         match = resolve_ui_graph(ui_payload, mirror, graph=nav.graph)
+        if match.node == "FatalErrorPopup":
+            self._fatal_error_detected = True
+            self.logger.error(
+                "MD",
+                "Non-retryable Limbus ErrorUI detected; pausing safely without clicking Quit.",
+            )
+            self._emit_status("PAUSED · ERROR UI")
+            return "stopped"
         if match.node == "MD_RewardPopup":
             return self._handle_reward_popup(mirror, ui_payload=ui_payload)
         if match.node == "MD_ReEntryPopup":
@@ -843,7 +872,12 @@ class MirrorDungeonRunner:
             self.logger.info("MD", f"Selected battle reward card index {card_idx}.")
             self.client.click_button(path=card_path, text=f"Card_{card_idx}")
             confirm_path = self._resolve_ui_button_path(
-                ("MirrorDungeonBattleRewardCardPopup/Button_Confirm", "Button_Confirm", "[Button]Confirm", "btn_confirm"),
+                (
+                    "MirrorDungeonBattleRewardCardPopup/Button_Confirm",
+                    "MirrorDungeonBattleRewardPopup/Button_Confirm",
+                    "MirrorDungeonBattleRewardPopup/btn_confirm",
+                    "Button_Confirm",
+                ),
                 "MirrorDungeonBattleRewardPopup/_btnConfirm",
                 text_hint="Confirm",
             )
@@ -878,7 +912,7 @@ class MirrorDungeonRunner:
                 text=str(chosen_gid),
             )
             confirm_path = self._resolve_ui_button_path(
-                ("SelectEgoGiftPanel/[Button]Confirm", "[Button]Confirm", "btn_confirm"),
+                ("SelectEgoGiftPanel/[Button]Confirm", "SelectEgoGiftPanel/btn_confirm"),
                 "SelectEgoGiftPanel/_btnConfirm",
                 text_hint="Confirm",
             )
@@ -912,7 +946,7 @@ class MirrorDungeonRunner:
             self.logger.info("MD", f"Selected Mounting Trial pair index {pair_idx}.")
             self.client.click_button(path=pair_path, text=f"Pair_{pair_idx}")
             confirm_path = self._resolve_ui_button_path(
-                ("SelectEgoGiftWithEnemyBuffPanel/[Button]Confirm", "[Button]Confirm", "btn_confirm"),
+                ("SelectEgoGiftWithEnemyBuffPanel/[Button]Confirm", "SelectEgoGiftWithEnemyBuffPanel/btn_confirm"),
                 "SelectEgoGiftWithEnemyBuffPanel/_btnConfirm",
                 text_hint="Confirm",
             )
@@ -1086,7 +1120,29 @@ class MirrorDungeonRunner:
         event_id = _extract_int(event_data, "eventId", "event_id", "id", default=0)
         options = event_data.get("options") or event_data.get("choices") or []
         personalities = event_data.get("personalities") or []
+        confirm_path = _extract_str(event_data, "confirmButtonPath", "confirm_button_path")
+        confirm_text = _extract_str(event_data, "confirmButtonText", "confirm_button_text")
+        confirm_kind = _extract_str(event_data, "confirmButtonKind", "confirm_button_kind").lower()
+        confirm_interactable = event_data.get("confirmButtonInteractable")
+        is_result_phase = event_data.get("isResultPhase") is True
+        is_personality_active = event_data.get("isPersonalitySelectionActive")
 
+        # 1. Interactable result / advance confirm button (never blind-click unready "Commence").
+        if (
+            confirm_path
+            and confirm_interactable is True
+            and (
+                confirm_kind == "result"
+                or confirm_text.strip().lower()
+                in {"continue", "proceed", "leave", "to battle", "to battle!", "confirm", "next", "quit"}
+            )
+        ):
+            label = confirm_text or "Continue"
+            self.logger.info("Event", f"Event #{event_id}: clicking result confirm button ({label}).")
+            self.client.click_button(path=confirm_path, text=label)
+            return
+
+        # 2. Action choice options
         if isinstance(options, list) and options:
             sin_scores = _extract_sin_scores(mirror)
             opt_idx = choose_event_option(
@@ -1104,15 +1160,36 @@ class MirrorDungeonRunner:
             opt_path = _extract_str(chosen_opt, "buttonPath", "button_path") or f"ChoiceEventController/Option_{opt_idx}"
             self.logger.info("Event", f"Event #{event_id}: choosing option {opt_idx}.")
             self.client.click_button(path=opt_path, text=f"Option_{opt_idx}")
-            proceed_path = self._resolve_ui_button_path(
-                ("ChoiceEventController/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "_btnProceed"),
-                "ChoiceEventController/_btnProceed",
-                text_hint="Proceed",
+            proceed_path = (
+                confirm_path
+                if (confirm_path and confirm_interactable is not False)
+                else self._resolve_ui_button_path(
+                    ("ChoiceEventController/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "_btnProceed"),
+                    "ChoiceEventController/_btnProceed",
+                    text_hint="Proceed",
+                )
             )
             self.client.click_button(path=proceed_path, text="Proceed")
             return
 
-        if isinstance(personalities, list) and personalities:
+        # 3. Personality selection (only when actually active, never during post-Commence result narration).
+        if (
+            isinstance(personalities, list)
+            and personalities
+            and is_personality_active is not False
+            and not is_result_phase
+            and confirm_kind != "result"
+        ):
+            if (
+                any(isinstance(p, dict) and bool(p.get("isSelected", False)) for p in personalities)
+                and confirm_interactable is True
+                and confirm_path
+            ):
+                label = confirm_text or "Commence"
+                self.logger.info("Event", f"Event #{event_id} COIN_EVENT: sinner already selected; clicking {label}.")
+                self.client.click_button(path=confirm_path, text=label)
+                return
+
             selectable = [
                 p
                 for p in personalities
@@ -1142,7 +1219,7 @@ class MirrorDungeonRunner:
                     target_x=px if px > 0 or py > 0 else None,
                     target_y=py if px > 0 or py > 0 else None,
                 )
-                proceed_path = self._resolve_ui_button_path(
+                proceed_path = confirm_path or self._resolve_ui_button_path(
                     ("ChoiceEventController/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "_btnProceed"),
                     "ChoiceEventController/_btnProceed",
                     text_hint="Commence",
@@ -1150,6 +1227,7 @@ class MirrorDungeonRunner:
                 self.client.click_button(path=proceed_path, text="Commence")
                 return
 
+        # 4. Narration / consequence wait (Step 1, Step 3, Step 5 post-Commence narration).
         if is_live_choice_ev and hasattr(self.client, "advance_choice_event"):
             self.logger.info("Event", f"Event #{event_id}: advancing narration/result via advance_choice_event.")
             self.client.advance_choice_event()
@@ -1238,6 +1316,7 @@ class MirrorDungeonRunner:
         last_fingerprint: Any = None
         stall_count = 0
         defensive_proc_counts: dict[int, int] = {}
+        self._fatal_error_detected = False
 
         for _step in range(self.max_steps):
             if self._is_stopped():
@@ -1339,6 +1418,8 @@ class MirrorDungeonRunner:
                     self._emit_status("MD COMPLETE")
                     return "completed"
                 if run_entered and self._handle_ui_overlays():
+                    if self._fatal_error_detected:
+                        return "stopped"
                     if self.poll_interval_sec > 0.0:
                         time.sleep(self.poll_interval_sec)
                     continue
@@ -1347,6 +1428,8 @@ class MirrorDungeonRunner:
                         nav_state = self._ensure_at_entrance(mirror)
                     except BridgeBusyError:
                         nav_state = "wait"
+                    if nav_state == "stopped":
+                        return "stopped"
                     if nav_state == "completed":
                         return "completed"
                     if nav_state != "ready":
@@ -1380,9 +1463,11 @@ class MirrorDungeonRunner:
 
             run_entered = True
 
-            # 3b. Handle transient UI overlays (NetworkErrorPopup, EgoGiftInfoPopup, ReEntry, StageInfo, DungeonFormation)
+            # 3b. Handle transient UI overlays (NetworkErrorPopup, FatalErrorPopup, EgoGiftInfoPopup, ReEntry, StageInfo, DungeonFormation)
             if not (remain_events and remain_events[0] in (2, 8)):
                 if self._handle_ui_overlays():
+                    if self._fatal_error_detected:
+                        return "stopped"
                     if self.poll_interval_sec > 0.0:
                         time.sleep(self.poll_interval_sec)
                     continue
