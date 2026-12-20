@@ -304,6 +304,19 @@ class MirrorDungeonRunner:
         self._default_nav: ScreenNavigator | None = None
         self._last_status: str | None = None
         self._fatal_error_detected = False
+        self._last_async_transition_ts: float = 0.0
+        self._shop_refresh_usage: dict[tuple[int, int], dict[str, int]] = {}
+
+    def _in_async_transition_cooldown(self) -> bool:
+        if self.poll_interval_sec <= 0.0 or self._last_async_transition_ts <= 0.0:
+            return False
+        return (time.monotonic() - self._last_async_transition_ts) < 2.0
+
+    def _after_async_transition_click(self) -> None:
+        if self.poll_interval_sec > 0.0:
+            self._last_async_transition_ts = time.monotonic()
+            settle = min(1.5, max(self.poll_interval_sec * 4.0, 1.0))
+            time.sleep(settle)
 
     def _get_navigator(self) -> ScreenNavigator:
         if self.navigator is not None:
@@ -341,9 +354,20 @@ class MirrorDungeonRunner:
                 if not isinstance(btn, dict) or btn.get("interactable", True) is False:
                     continue
                 bpath = str(btn.get("path", "") or "").strip()
+                bpath_low = bpath.lower()
                 bname = str(btn.get("name", "") or "").strip()
                 btext = str(btn.get("text", "") or "").strip().lower()
-                if bpath and (cand_low in bpath.lower() or bname.lower() == cand_low):
+                seg_match = bool(
+                    bpath
+                    and (
+                        bpath_low == cand_low
+                        or bpath_low.endswith("/" + cand_low)
+                        or bpath_low.startswith(cand_low + "/")
+                        or f"/{cand_low}/" in bpath_low
+                        or bname.lower() == cand_low
+                    )
+                )
+                if seg_match:
                     if hint_low:
                         if hint_low in btext:
                             return bpath
@@ -426,16 +450,22 @@ class MirrorDungeonRunner:
 
         reentry_btn = _find_btn("[script]reentrypanel", "[button]confirmreenter")
         if reentry_btn is not None:
+            if self._in_async_transition_cooldown():
+                return True
             self.logger.info("MD", "MD_ReEntryPopup detected; resuming suspended run.")
             self.client.click_button(path=str(reentry_btn.get("path", "")), text="Resume")
+            self._after_async_transition_click()
             return True
 
         scene_low = str(ui.get("scene", "") or "").strip().lower()
         if not scene_low or "mirrordungeon" in scene_low:
             formation_btn = _find_btn("dungeonformationuipanel", "[button]startbattle")
             if formation_btn is not None:
+                if self._in_async_transition_cooldown():
+                    return True
                 self.logger.info("MD", "MD_DungeonFormation detected; starting battle.")
                 self.client.click_button(path=str(formation_btn.get("path", "")), text="To Battle!")
+                self._after_async_transition_click()
                 return True
 
             stage_info_btn = _find_btn("stageinfoui", "[button]enterbutton")
@@ -631,6 +661,8 @@ class MirrorDungeonRunner:
         if match.node == "MD_RewardPopup":
             return self._handle_reward_popup(mirror, ui_payload=ui_payload)
         if match.node == "MD_ReEntryPopup":
+            if self._in_async_transition_cooldown():
+                return "wait"
             reentry_path = self._resolve_ui_button_path(
                 ("[Script]ReEntryPanel/[Button]ConfirmReEnter", "[Button]ConfirmReEnter"),
                 "[Rect]CheckPopup/PanelGroup/PopupBase/Container/[Script]ReEntryPanel/[Button]ConfirmReEnter",
@@ -638,6 +670,7 @@ class MirrorDungeonRunner:
             )
             self.logger.info("MD", "MD_ReEntryPopup at entrance -> clicking Resume.")
             self.client.click_button(path=reentry_path, text="Resume")
+            self._after_async_transition_click()
             return "stepped"
         if match.node in ("MirrorDungeonEntrance", "Unknown"):
             return "ready"
@@ -660,6 +693,13 @@ class MirrorDungeonRunner:
         if res.status == NavStatus.WAIT:
             return "wait"
         if res.status == NavStatus.STEPPED:
+            if (
+                self.poll_interval_sec > 0.0
+                and res.edge is not None
+                and res.edge.src == "Login"
+                and res.edge.dst == "Lobby"
+            ):
+                time.sleep(1.5)
             return "stepped"
         return "ready"
 
@@ -738,6 +778,8 @@ class MirrorDungeonRunner:
             return None
 
         if proc == 2:
+            if self._in_async_transition_cooldown():
+                return "wait"
             self._emit_status("MD FORMATION")
             self.logger.info("MD", f"Selecting formation #{team.formation_id} ({team.name}).")
             team_path = self._resolve_ui_button_path(
@@ -753,6 +795,7 @@ class MirrorDungeonRunner:
                 "MirrorDungeonSelectCharacterUI/_btnConfirm",
             )
             self.client.click_button(path=start_path, text="Confirm")
+            self._after_async_transition_click()
             return None
 
         if proc == 1:
@@ -1161,6 +1204,10 @@ class MirrorDungeonRunner:
         self._emit_status(f"MD F{floor} · SHOP")
         buttons = ui_payload.get("buttons") if isinstance(ui_payload, dict) else None
         has_live_ui = isinstance(buttons, list) and len(buttons) > 0
+        current_node_id = _extract_int(mirror, "currentNodeId", "current_node_id", "currentNode", default=-1)
+        shop_usage = self._shop_refresh_usage.setdefault(
+            (floor, current_node_id), {"keyword": 0, "normal": 0}
+        )
 
         # 1. Handle open Season 5 shop sub-popups before planning a new shop action.
         if has_live_ui:
@@ -1198,7 +1245,9 @@ class MirrorDungeonRunner:
                 )
                 if kw_confirm is not None:
                     self.logger.info("Shop", "KeywordRefreshPopup: clicking Refresh.")
-                    self.client.click_button(path=str(kw_confirm.get("path", "")), text="Refresh")
+                    res = self.client.click_button(path=str(kw_confirm.get("path", "")), text="Refresh")
+                    if not (isinstance(res, dict) and res.get("ok") is False):
+                        shop_usage["keyword"] += 1
                 return
 
             purchase_confirm = self._find_live_ui_button(
@@ -1224,12 +1273,17 @@ class MirrorDungeonRunner:
         shop_state = mirror.get("shop")
         if not isinstance(shop_state, dict):
             shop_state = {}
+        effective_shop_state = dict(shop_state)
+        if "keywordRefreshesUsed" not in effective_shop_state and "keyword_refreshes_used" not in effective_shop_state:
+            effective_shop_state["keywordRefreshesUsed"] = shop_usage["keyword"]
+        if "normalRefreshesUsed" not in effective_shop_state and "normal_refreshes_used" not in effective_shop_state:
+            effective_shop_state["normalRefreshesUsed"] = shop_usage["normal"]
         owned_list = _extract_int_list(
             mirror.get("ownedGifts") or mirror.get("owned_gifts") or mirror.get("ownedGiftIds") or []
         )
         party_units = _extract_party_units(mirror)
         action = plan_shop_action(
-            shop_state,
+            effective_shop_state,
             owned_list,
             party_units,
             cost,
@@ -1280,10 +1334,12 @@ class MirrorDungeonRunner:
                 "MirrorDungeonShopUIController/btn_refresh_keyword",
                 ui_payload=ui_payload if has_live_ui else None,
             )
-            self.client.click_button(
+            res = self.client.click_button(
                 path=rk_path,
                 text=action.keyword or team.primary_archetype,
             )
+            if not has_live_ui and not (isinstance(res, dict) and res.get("ok") is False):
+                shop_usage["keyword"] += 1
             return
 
         if action.kind == "refresh_normal":
@@ -1293,7 +1349,9 @@ class MirrorDungeonRunner:
                 text_hint="Refresh",
                 ui_payload=ui_payload if has_live_ui else None,
             )
-            self.client.click_button(path=rn_path, text="Refresh")
+            res = self.client.click_button(path=rn_path, text="Refresh")
+            if not (isinstance(res, dict) and res.get("ok") is False):
+                shop_usage["normal"] += 1
             return
 
         if action.kind in ("enhance", "fuse_recipe", "fuse_roll", "skill_replace", "sell", "heal", "revive"):
@@ -1610,6 +1668,8 @@ class MirrorDungeonRunner:
         wait_stall_count = 0
         defensive_proc_counts: dict[int, int] = {}
         self._fatal_error_detected = False
+        self._last_async_transition_ts = 0.0
+        self._shop_refresh_usage.clear()
 
         for _step in range(self.max_steps):
             if self._is_stopped():
@@ -1644,7 +1704,9 @@ class MirrorDungeonRunner:
                 or ""
             ).strip().lower()
             nav_obj = ui_payload.get("nav") if isinstance(ui_payload, dict) else None
-            in_transition = isinstance(nav_obj, dict) and nav_obj.get("inTransition") is True
+            in_transition = isinstance(nav_obj, dict) and (
+                nav_obj.get("inTransition") is True or nav_obj.get("isNetworking") is True
+            )
             if "loading" in scene_low or in_transition:
                 if self.poll_interval_sec > 0.0:
                     time.sleep(self.poll_interval_sec)

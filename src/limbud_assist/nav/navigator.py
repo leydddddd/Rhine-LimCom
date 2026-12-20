@@ -243,10 +243,15 @@ class ScreenNavigator:
             self._last_edge_key = edge_key
             self._same_edge_count = 1
 
-        if self._same_edge_count > self.max_same_edge_retries:
+        effective_max_retries = (
+            max(self.max_same_edge_retries, 20)
+            if edge.src == "Login" and edge.dst == "Lobby"
+            else self.max_same_edge_retries
+        )
+        if self._same_edge_count > effective_max_retries:
             self._log(
                 "error",
-                f"Navigation stuck on edge {edge.src} -> {edge.dst} after {self.max_same_edge_retries} attempts.",
+                f"Navigation stuck on edge {edge.src} -> {edge.dst} after {effective_max_retries} attempts.",
             )
             return NavStepResult(
                 status=NavStatus.STUCK,
@@ -254,7 +259,7 @@ class ScreenNavigator:
                 target_nodes=targets,
                 edge=edge,
                 message=(
-                    f"Exceeded max_same_edge_retries ({self.max_same_edge_retries}) "
+                    f"Exceeded max_same_edge_retries ({effective_max_retries}) "
                     f"on {edge.src} -> {edge.dst}."
                 ),
                 location=loc,

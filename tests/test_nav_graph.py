@@ -902,3 +902,49 @@ def test_login_scene_binds_touch_area_and_never_cache_clear() -> None:
         ("Lobby", "Drive"),
         ("Drive", "MirrorDungeonEntrance"),
     ]
+
+
+def test_login_to_lobby_allows_extended_retries_while_normal_edges_cap() -> None:
+    graph = NavigationGraph.load_default()
+    client = MagicMock()
+    client.click_button.return_value = {"ok": True}
+    client.get_mirror_state.return_value = {"available": False, "isRunning": False}
+    nav = ScreenNavigator(graph, client, max_same_edge_retries=6)
+
+    # Slow auth edge Login -> Lobby allows 20 attempts before tripping STUCK
+    client.get_ui.return_value = {
+        "scene": "LoginScene",
+        "nav": {"available": False, "inTransition": False, "openPanels": [], "openPopups": []},
+        "buttons": [
+            {
+                "path": "/[Script]LoginSceneManager/[Canvas]/[Trigger]TouchArea",
+                "name": "[Trigger]TouchArea",
+                "text": "Touch to Start",
+                "interactable": True,
+                "centerX": 960,
+                "centerY": 540,
+                "onScreen": True,
+            },
+        ],
+    }
+    for attempt in range(1, 21):
+        res = nav.step_toward("MirrorDungeonEntrance")
+        assert res.status == NavStatus.STEPPED, f"expected STEPPED on attempt {attempt}, got {res.status}"
+        assert res.edge is not None and res.edge.src == "Login" and res.edge.dst == "Lobby"
+
+    res_stuck_login = nav.step_toward("MirrorDungeonEntrance")
+    assert res_stuck_login.status == NavStatus.STUCK
+    assert client.click_button.call_count == 20
+
+    # Normal edge Lobby -> Drive still caps at max_same_edge_retries (6)
+    nav.reset()
+    client.click_button.reset_mock()
+    client.get_ui.return_value = {"MAINUI_PHASE_TYPE": "Lobby"}
+    for attempt in range(1, 7):
+        res = nav.step_toward("MirrorDungeonEntrance")
+        assert res.status == NavStatus.STEPPED, f"expected STEPPED on attempt {attempt}, got {res.status}"
+        assert res.edge is not None and res.edge.src == "Lobby" and res.edge.dst == "Drive"
+
+    res_stuck_normal = nav.step_toward("MirrorDungeonEntrance")
+    assert res_stuck_normal.status == NavStatus.STUCK
+    assert client.click_button.call_count == 6

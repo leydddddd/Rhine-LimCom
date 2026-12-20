@@ -983,7 +983,101 @@ internal sealed class UiDispatchService
             {
             }
 
-            writer.WriteBoolean("inTransition", inTransition);
+            var hasErrorUi = false;
+            var isConnecting = false;
+            try
+            {
+                Server.HttpApiRequester? api = null;
+                try { api = Server.HttpApiRequester.Instance; } catch { }
+                if (!UnityLookup.IsUnityAlive(api))
+                {
+                    api = UnityLookup.FindAny<Server.HttpApiRequester>();
+                }
+
+                var seenNui = new HashSet<IntPtr>();
+                void InspectNetworkingUi(global::NetworkingUI? nui)
+                {
+                    if (!UnityLookup.IsUnityAlive(nui) || !seenNui.Add(nui!.Pointer))
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        var errObj = nui.errorUI;
+                        if (UnityLookup.IsUnityAlive(errObj) && errObj!.activeInHierarchy)
+                        {
+                            hasErrorUi = true;
+                        }
+                    }
+                    catch
+                    {
+                    }
+
+                    try
+                    {
+                        var connObj = nui._connectingRoot;
+                        if (UnityLookup.IsUnityAlive(connObj) && connObj!.activeInHierarchy)
+                        {
+                            isConnecting = true;
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                if (UnityLookup.IsUnityAlive(api))
+                {
+                    try { InspectNetworkingUi(api!.NetworkingUI); } catch { }
+                    try { InspectNetworkingUi(api!.AddressableNetworkingUI); } catch { }
+                }
+
+                var activeNuis = UnityLookup.FindActive<global::NetworkingUI>();
+                for (var i = 0; i < activeNuis.Count; i++)
+                {
+                    InspectNetworkingUi(activeNuis[i]);
+                }
+
+                if (hasErrorUi)
+                {
+                    isConnecting = false;
+                }
+                else if (!isConnecting && UnityLookup.IsUnityAlive(api))
+                {
+                    try
+                    {
+                        if (api!._isProcessing)
+                        {
+                            isConnecting = true;
+                        }
+                    }
+                    catch
+                    {
+                    }
+
+                    if (!isConnecting)
+                    {
+                        try
+                        {
+                            var queue = api!._requestQueue;
+                            if (queue != null && queue.Count > 0)
+                            {
+                                isConnecting = true;
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            writer.WriteBoolean("isNetworking", isConnecting);
+            writer.WriteBoolean("inTransition", !hasErrorUi && (inTransition || isConnecting));
 
             writer.WriteStartArray("openPanels");
             try

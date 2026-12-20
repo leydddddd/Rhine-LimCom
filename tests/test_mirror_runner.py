@@ -1863,3 +1863,252 @@ def test_config_allows_formation_id_zero(tmp_path: Any) -> None:
     save_config(cfg, cfg_path)
     loaded = load_config(cfg_path)
     assert loaded.mirror.teams[0].formation_id == 0
+
+
+def test_runner_tracks_per_shop_node_refresh_counters() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            auto_claim_achievements=False,
+            teams=[TeamProfile(formation_id=0, name="Burn Squad", primary_archetype="Burn")],
+            shop=ShopStrategyConfig(
+                cost_reserve=50,
+                max_normal_refresh=1,
+                max_keyword_refresh=1,
+                do_not_enhance=True,
+                do_not_fuse=True,
+                skill_replacement=False,
+                do_not_sell=True,
+            ),
+        )
+    )
+
+    kw_burn_btn = "[Rect]MirrorDungeonKeywordRefreshPopup/MainPanel/Grid/[Button]MirrorDungeonKeywordButton (0)"
+    kw_confirm_btn = "[Rect]MirrorDungeonKeywordRefreshPopup/MainPanel/[Button]Confirm"
+    leave_btn = "MirrorDungeonShopUI_Season5/[Script]JudgeButton/[Button]ButtonPanel"
+    ok_leave_btn = "TextOkPopup Variant/PanelGroup/PopupBase/Container/[Rect]Buttons/[Button]Ok"
+    base_shop_buttons = [
+        {"path": "MirrorDungeonShopUI_Season5/Item_RefreshKeyword", "text": "Keyword Refresh", "interactable": True},
+        {"path": "MirrorDungeonShopUI_Season5/Item_Refresh", "text": "Refresh", "interactable": True},
+        {"path": leave_btn, "text": "Leave", "interactable": True},
+    ]
+
+    class PerNodeShopClient:
+        def __init__(self) -> None:
+            self.clicks: list[tuple[str, str]] = []
+            # NOTE: mirror payloads deliberately omit keywordRefreshesUsed / normalRefreshesUsed,
+            # matching live MirrorService.cs output.
+            self._mirror_seq: list[dict[str, Any]] = [
+                # Shop node (2, 5): step 1 opens keyword refresh popup (paid, fkre=0)
+                {
+                    "available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 2,
+                    "currentNodeId": 5, "cost": 300, "ownedGiftIds": [],
+                    "shop": {"active": True, "refreshCount": 0, "fre": 0, "fkre": 0, "slots": []},
+                },
+                # Shop node (2, 5): step 2 confirms popup -> keyword usage becomes 1
+                {
+                    "available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 2,
+                    "currentNodeId": 5, "cost": 300, "ownedGiftIds": [],
+                    "shop": {"active": True, "refreshCount": 0, "fre": 0, "fkre": 0, "slots": []},
+                },
+                # Shop node (2, 5): step 3 must NOT keyword-refresh again; falls back to normal refresh (count -> 1)
+                {
+                    "available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 2,
+                    "currentNodeId": 5, "cost": 240, "ownedGiftIds": [],
+                    "shop": {"active": True, "refreshCount": 1, "fre": 0, "fkre": 0, "slots": []},
+                },
+                # Shop node (2, 5): step 4 must NOT refresh again; leaves shop
+                {
+                    "available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 2,
+                    "currentNodeId": 5, "cost": 200, "ownedGiftIds": [],
+                    "shop": {"active": True, "refreshCount": 2, "fre": 0, "fkre": 0, "slots": []},
+                },
+                # Shop node (2, 5): step 5 confirms TextOkPopup
+                {
+                    "available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 2,
+                    "currentNodeId": 5, "cost": 200, "ownedGiftIds": [],
+                    "shop": {"active": True, "refreshCount": 2, "fre": 0, "fkre": 0, "slots": []},
+                },
+                # Different shop node (2, 9): fresh counter -> allowed 1 paid keyword refresh again
+                {
+                    "available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 2,
+                    "currentNodeId": 9, "cost": 300, "ownedGiftIds": [],
+                    "shop": {"active": True, "refreshCount": 0, "fre": 0, "fkre": 0, "slots": []},
+                },
+                {
+                    "available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 2,
+                    "currentNodeId": 9, "cost": 300, "ownedGiftIds": [],
+                    "shop": {"active": True, "refreshCount": 0, "fre": 0, "fkre": 0, "slots": []},
+                },
+                # Shop node (2, 9): now keyword=1, stocks Burn gift 101 -> buys instead of re-refreshing
+                {
+                    "available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 2,
+                    "currentNodeId": 9, "cost": 240, "ownedGiftIds": [],
+                    "shop": {
+                        "active": True, "refreshCount": 1, "fre": 0, "fkre": 0,
+                        "slots": [{"type": "eg", "giftId": 101, "price": 120, "isSoldOut": False}],
+                    },
+                },
+                {"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True},
+            ]
+            self._ui_seq: list[dict[str, Any]] = [
+                {"scene": "MirrorDungeonScene", "buttons": list(base_shop_buttons)},
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [
+                        {"path": kw_burn_btn, "text": "Burn", "interactable": True},
+                        {"path": kw_confirm_btn, "text": "Refresh", "interactable": True},
+                    ],
+                },
+                {"scene": "MirrorDungeonScene", "buttons": list(base_shop_buttons)},
+                {"scene": "MirrorDungeonScene", "buttons": list(base_shop_buttons)},
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [{"path": ok_leave_btn, "text": "Confirm", "interactable": True}],
+                },
+                {"scene": "MirrorDungeonScene", "buttons": list(base_shop_buttons)},
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [
+                        {"path": kw_burn_btn, "text": "Burn", "interactable": True},
+                        {"path": kw_confirm_btn, "text": "Refresh", "interactable": True},
+                    ],
+                },
+                {"scene": "MirrorDungeonScene", "buttons": list(base_shop_buttons)},
+                {"scene": "MirrorDungeonScene", "buttons": []},
+            ]
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_ui(self) -> dict[str, Any]:
+            if len(self._ui_seq) > 1:
+                return dict(self._ui_seq.pop(0))
+            return dict(self._ui_seq[0])
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            if len(self._mirror_seq) > 1:
+                return dict(self._mirror_seq.pop(0))
+            return dict(self._mirror_seq[0])
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    client = PerNodeShopClient()
+    logs: list[str] = []
+    code = MirrorDungeonRunner(
+        cfg,
+        client,
+        db,
+        AssistLogger(on_line=logs.append),
+        poll_interval_sec=0.0,
+        stall_limit=2,
+    ).run()
+    assert code == 0
+    assert not any("State stalled" in line for line in logs)
+    assert client.clicks == [
+        # Node (2, 5): 1 paid keyword refresh (open + confirm = count 1), then 1 normal refresh, then leave
+        ("MirrorDungeonShopUI_Season5/Item_RefreshKeyword", "Burn"),
+        (kw_burn_btn, "Burn"),
+        (kw_confirm_btn, "Refresh"),
+        ("MirrorDungeonShopUI_Season5/Item_Refresh", "Refresh"),
+        (leave_btn, "Leave"),
+        (ok_leave_btn, "Confirm"),
+        # Node (2, 9): fresh per-node counter allows 1 paid keyword refresh, then buys gift 101
+        ("MirrorDungeonShopUI_Season5/Item_RefreshKeyword", "Burn"),
+        (kw_burn_btn, "Burn"),
+        (kw_confirm_btn, "Refresh"),
+        ("MirrorDungeonShopUIController/Slot_101", "101"),
+        # Final isCleared=True poll
+        ("MirrorDungeonClearUI/_btnClaim", "Claim"),
+        ("MirrorDungeonClearUI/_btnConfirm", "Confirm"),
+    ]
+
+
+def test_runner_respects_is_networking_and_in_transition_without_double_click_or_stall() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            auto_claim_achievements=False,
+            teams=[TeamProfile(formation_id=0, name="Burn Squad", primary_archetype="Burn")],
+        )
+    )
+    start_battle_path = "DungeonFormationUIPanel (Ver 2.0)/[Script]EnterManager/[Button]StartBattle"
+    formation_buttons = [
+        {"path": start_battle_path, "name": "[Button]StartBattle", "text": "To Battle!", "interactable": True},
+    ]
+
+    class NetworkingWaitClient:
+        def __init__(self) -> None:
+            self.clicks: list[tuple[str, str]] = []
+            self._mirror_seq: list[dict[str, Any]] = [
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "currentNodeId": 2},
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "currentNodeId": 2},
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "currentNodeId": 2},
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "currentNodeId": 2},
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "currentNodeId": 2},
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "currentNodeId": 2},
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "currentNodeId": 2},
+                {"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True},
+            ]
+            self._ui_seq: list[dict[str, Any]] = [
+                # Poll 1: idle -> clicks StartBattle once
+                {"scene": "MirrorDungeonScene", "nav": {"isNetworking": False, "inTransition": False}, "buttons": formation_buttons},
+                # Polls 2-4: isNetworking=True (exceeds stall_limit=2) -> must NOT click or stall
+                {"scene": "MirrorDungeonScene", "nav": {"isNetworking": True, "inTransition": False}, "buttons": formation_buttons},
+                {"scene": "MirrorDungeonScene", "nav": {"isNetworking": True, "inTransition": False}, "buttons": formation_buttons},
+                {"scene": "MirrorDungeonScene", "nav": {"isNetworking": True, "inTransition": False}, "buttons": formation_buttons},
+                # Polls 5-7: inTransition=True (exceeds stall_limit=2) -> must NOT click or stall
+                {"scene": "MirrorDungeonScene", "nav": {"isNetworking": False, "inTransition": True}, "buttons": formation_buttons},
+                {"scene": "MirrorDungeonScene", "nav": {"isNetworking": False, "inTransition": True}, "buttons": formation_buttons},
+                {"scene": "MirrorDungeonScene", "nav": {"isNetworking": False, "inTransition": True}, "buttons": formation_buttons},
+                # Poll 8: cleared
+                {"scene": "MirrorDungeonScene", "nav": {"isNetworking": False, "inTransition": False}, "buttons": []},
+            ]
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_ui(self) -> dict[str, Any]:
+            if len(self._ui_seq) > 1:
+                return dict(self._ui_seq.pop(0))
+            return dict(self._ui_seq[0])
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            if len(self._mirror_seq) > 1:
+                return dict(self._mirror_seq.pop(0))
+            return dict(self._mirror_seq[0])
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    client = NetworkingWaitClient()
+    logs: list[str] = []
+    code = MirrorDungeonRunner(
+        cfg,
+        client,
+        db,
+        AssistLogger(on_line=logs.append),
+        poll_interval_sec=0.0,
+        stall_limit=2,
+    ).run()
+    assert code == 0
+    assert not any("State stalled" in line for line in logs)
+    start_clicks = [c for c in client.clicks if "StartBattle" in c[0]]
+    assert start_clicks == [(start_battle_path, "To Battle!")]
