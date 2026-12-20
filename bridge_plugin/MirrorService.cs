@@ -308,6 +308,8 @@ internal sealed class MirrorService
                 writer.WriteNumber("inputPatchConsumedCount", ChoiceEventInputPatch.ConsumedCount);
                 writer.WriteNumber("waitMoveNextTicks", ChoiceEventInputPatch.MoveNextTicks);
                 writer.WriteBoolean("isWaitingMouseInput", ChoiceEventInputPatch.IsWaitingMouseInput);
+                writer.WriteNumber("lastWaitState", ChoiceEventInputPatch.LastObservedState);
+                writer.WriteBoolean("lastHasDisplayClass", ChoiceEventInputPatch.LastHasDisplayClass);
                 writer.WriteString("reason", ok ? string.Empty : "No active ChoiceEvent narration progress button available");
             }
             catch (Exception ex)

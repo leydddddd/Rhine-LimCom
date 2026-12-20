@@ -25,10 +25,14 @@ internal static class ChoiceEventInputPatch
     private static int _consumedCount;
     private static int _moveNextTicks;
     private static int _lastMoveNextFrame;
+    private static int _lastObservedState = -999;
+    private static int _lastHasDisplayClass;
 
     public static bool IsPatchInstalled { get; private set; }
     public static int ConsumedCount => Volatile.Read(ref _consumedCount);
     public static int MoveNextTicks => Volatile.Read(ref _moveNextTicks);
+    public static int LastObservedState => Volatile.Read(ref _lastObservedState);
+    public static bool LastHasDisplayClass => Volatile.Read(ref _lastHasDisplayClass) != 0;
     public static string PatchedTarget { get; private set; } = string.Empty;
 
     public static bool IsWaitingMouseInput
@@ -100,6 +104,8 @@ internal static class ChoiceEventInputPatch
         Interlocked.Exchange(ref _pending, 0);
         Volatile.Write(ref _lastMoveNextFrame, 0);
         Volatile.Write(ref _moveNextTicks, 0);
+        Volatile.Write(ref _lastObservedState, -999);
+        Volatile.Write(ref _lastHasDisplayClass, 0);
 
         if (_harmony == null && !IsPatchInstalled)
         {
@@ -142,15 +148,19 @@ internal static class ChoiceEventInputPatch
             Volatile.Write(ref _lastMoveNextFrame, currentFrame);
             Interlocked.Increment(ref _moveNextTicks);
 
-            if (__instance == null ||
-                __instance.Pointer == IntPtr.Zero ||
-                __instance.__1__state != 1)
+            if (__instance == null || __instance.Pointer == IntPtr.Zero)
             {
                 return;
             }
 
+            var state = __instance.__1__state;
+            Volatile.Write(ref _lastObservedState, state);
+
             var displayClass = __instance.__8__1;
-            if (displayClass == null || displayClass.Pointer == IntPtr.Zero)
+            var hasDisplayClass = displayClass != null && displayClass.Pointer != IntPtr.Zero;
+            Volatile.Write(ref _lastHasDisplayClass, hasDisplayClass ? 1 : 0);
+
+            if (state <= 0)
             {
                 return;
             }
@@ -162,7 +172,11 @@ internal static class ChoiceEventInputPatch
 
             if (currentFrame <= Volatile.Read(ref _expiresAtFrame))
             {
-                displayClass.isInputByButton = true;
+                if (hasDisplayClass)
+                {
+                    displayClass!.isInputByButton = true;
+                }
+
                 __instance._isMouseButtonDown_5__2 = true;
                 __instance._isMouseButtonUp_5__3 = true;
                 Interlocked.Increment(ref _consumedCount);
