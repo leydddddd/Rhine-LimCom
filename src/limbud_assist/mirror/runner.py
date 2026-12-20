@@ -379,6 +379,7 @@ class MirrorDungeonRunner:
         self._last_async_transition_ts: float = 0.0
         self._last_proc_confirm: tuple[tuple[int, int, int, tuple[int, ...]], float] | None = None
         self._shop_refresh_usage: dict[tuple[int, int], dict[str, int]] = {}
+        self._start_buffs_selected_for_run: bool = False
 
     def _in_proc_confirm_cooldown(self, proc_key: tuple[int, int, int, tuple[int, ...]]) -> bool:
         if self.poll_interval_sec <= 0.0 or self._last_proc_confirm is None:
@@ -531,6 +532,58 @@ class MirrorDungeonRunner:
             self.client.click_button(path=str(gift_info_btn.get("path", "")), text="")
             return True
 
+        bp_exp_btn = _find_btn("battlepasslevelexppopup", "button_typea_ok")
+        if bp_exp_btn is None:
+            bp_exp_btn = _find_btn("battlepasslevelexppopup", "[button]confirm")
+        if bp_exp_btn is not None:
+            self.logger.info("MD", "BattlePassLevelExpPopup detected; clicking Confirm.")
+            self.client.click_button(path=str(bp_exp_btn.get("path", "")), text="Confirm")
+            return True
+
+        elem_list_btn = _find_btn("elementlistpopup", "button_typea_ok")
+        if elem_list_btn is None:
+            elem_list_btn = _find_btn("elementlistuipopup", "[button]confirm")
+        if elem_list_btn is not None:
+            self.logger.info("MD", "ElementListPopup detected; clicking Confirm.")
+            self.client.click_button(path=str(elem_list_btn.get("path", "")), text="Confirm")
+            return True
+
+        battle_result_btn = _find_btn("battleresultpanel_renewal", "button_ok")
+        if battle_result_btn is not None:
+            self.logger.info("MD", "BattleResultPanel_renewal detected; clicking Confirm.")
+            self.client.click_button(path=str(battle_result_btn.get("path", "")), text="Confirm")
+            return True
+
+        active_panels = ui.get("activePanels") if isinstance(ui.get("activePanels"), list) else []
+        reward_modal_tokens = (
+            "mirrordungeonrewardpopup",
+            "textokpopup",
+            "elementlistpopup",
+            "elementlistuipopup",
+            "battlepasslevelexppopup",
+        )
+        reward_modal_open = any(
+            isinstance(b, dict)
+            and b.get("interactable", True) is not False
+            and any(tok in str(b.get("path", "") or "").lower() for tok in reward_modal_tokens)
+            for b in buttons
+        ) or any(
+            isinstance(p, dict)
+            and p.get("isOpened", True) is not False
+            and any(
+                tok in str(p.get("typeName", "") or "").lower()
+                or tok in str(p.get("path", "") or "").lower()
+                for tok in reward_modal_tokens
+            )
+            for p in active_panels
+        )
+        if not reward_modal_open:
+            finished_btn = _find_btn("mirrordungeonfinishedpanel", "[button]confirm")
+            if finished_btn is not None:
+                self.logger.info("MD", "MirrorDungeonFinishedPanel detected; clicking Claim Rewards.")
+                self.client.click_button(path=str(finished_btn.get("path", "")), text="Claim Rewards")
+                return True
+
         reentry_btn = _find_btn("[script]reentrypanel", "[button]confirmreenter")
         if reentry_btn is not None:
             if self._in_async_transition_cooldown():
@@ -558,6 +611,364 @@ class MirrorDungeonRunner:
                 self.logger.info("MD", "MD_StageInfo detected; entering stage formation.")
                 self.client.click_button(path=str(stage_info_btn.get("path", "")), text="To Battle!")
                 return True
+
+        return False
+
+    @staticmethod
+    def _ui_has_token(ui_payload: dict[str, Any] | None, tokens: tuple[str, ...]) -> bool:
+        if not isinstance(ui_payload, dict):
+            return False
+        buttons = ui_payload.get("buttons")
+        if isinstance(buttons, list):
+            for btn in buttons:
+                if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                    continue
+                bpath = str(btn.get("path", "") or "").strip().lower()
+                if bpath and any(tok in bpath for tok in tokens):
+                    return True
+        panels = ui_payload.get("activePanels")
+        if isinstance(panels, list):
+            for panel in panels:
+                if not isinstance(panel, dict) or panel.get("isOpened", True) is False:
+                    continue
+                tname = str(panel.get("typeName", "") or "").strip().lower()
+                ppath = str(panel.get("path", "") or "").strip().lower()
+                if any(tok in tname or tok in ppath for tok in tokens):
+                    return True
+        return False
+
+    def _is_personality_formation_ui(self, ui_payload: dict[str, Any] | None) -> bool:
+        if not isinstance(ui_payload, dict):
+            return False
+        if self._ui_has_token(ui_payload, ("personalityformationuipanel",)):
+            return True
+        scene_low = str(ui_payload.get("scene", "") or "").strip().lower()
+        if "mainui" in scene_low:
+            nav = ui_payload.get("nav")
+            open_panels = nav.get("openPanels") if isinstance(nav, dict) else None
+            if isinstance(open_panels, list) and any("FORMATION" in str(p).upper() for p in open_panels):
+                if (
+                    self._find_live_ui_button(ui_payload, "[script]entermanager", "[button]startbattle") is not None
+                    or self._find_live_ui_button(ui_payload, "[toggle]teamtoggle") is not None
+                    or self._find_live_ui_button(ui_payload, "textokpopup_canvas variant", "[button]ok") is not None
+                ):
+                    return True
+        return False
+
+    def _is_formation_confirm_popup(self, ui_payload: dict[str, Any] | None) -> bool:
+        if not self._is_personality_formation_ui(ui_payload):
+            return False
+        return self._find_live_ui_button(ui_payload, "textokpopup", "[button]ok") is not None
+
+    def _is_reward_popup_ui(self, ui_payload: dict[str, Any] | None) -> bool:
+        return self._ui_has_token(
+            ui_payload,
+            ("mirrordungeonrewardpopup_season7_md7", "mirrordungeonrewardpopup_season4", "mirrordungeonrewardpopup"),
+        )
+
+    def _has_fresh_entry_ui(
+        self,
+        ui_payload: dict[str, Any] | None,
+        mirror: dict[str, Any] | None = None,
+    ) -> bool:
+        if not isinstance(ui_payload, dict):
+            return False
+        scene_low = str(ui_payload.get("scene", "") or "").strip().lower()
+        if scene_low and "mainui" not in scene_low:
+            return False
+        if self._is_personality_formation_ui(ui_payload):
+            return True
+        if self._ui_has_token(
+            ui_payload,
+            (
+                "[script]entrypanel",
+                "[button]enteranimationskip",
+                "restbuffpurchasemodalui",
+                "mirrordungeonstartbuffcarduipanel",
+                "selectegogiftcategorysetuipanel",
+                "egogiftinfopopup",
+            ),
+        ):
+            return True
+        if "mainui" in scene_low:
+            probe_match = resolve_ui_graph(
+                ui_payload, mirror, graph=self._get_navigator().graph
+            )
+            if probe_match.node in (
+                "MD_StartBuff",
+                "MD_StartGift",
+                "MD_Observation",
+                "MD_Formation",
+                "MD_EntryPopup",
+                "MD_RestBuffPurchasePopup",
+                "MD_EgoGiftInfoPopup",
+            ):
+                return True
+        return False
+
+    def _has_end_of_run_ui(self, ui_payload: dict[str, Any] | None) -> bool:
+        if not isinstance(ui_payload, dict):
+            return False
+        if self._ui_has_token(
+            ui_payload,
+            (
+                "mirrordungeonrewardpopup",
+                "elementlistpopup",
+                "elementlistuipopup",
+                "battlepasslevelexppopup",
+            ),
+        ):
+            return True
+        scene_low = str(ui_payload.get("scene", "") or "").strip().lower()
+        if not scene_low or "mirrordungeon" in scene_low:
+            return self._ui_has_token(
+                ui_payload,
+                (
+                    "battleresultpanel_renewal",
+                    "mirrordungeonfinishedpanel",
+                    "textokpopup",
+                ),
+            )
+        return False
+
+    def _handle_fresh_entry_panels(
+        self,
+        team: TeamProfile,
+        ui_payload: dict[str, Any] | None = None,
+    ) -> bool:
+        """Handle live fresh-start MD setup panels on MainUIScene.
+
+        Returns True if an action was dispatched or awaiting async transition cooldown.
+        """
+        ui = ui_payload
+        if ui is None or not isinstance(ui, dict):
+            return False
+        scene_low = str(ui.get("scene", "") or "").strip().lower()
+        if scene_low and "mainui" not in scene_low:
+            return False
+        buttons = ui.get("buttons")
+        if not isinstance(buttons, list) or not buttons:
+            return False
+
+        # Step A (animation skip): click immediately when visible.
+        skip_btn = self._find_live_ui_button(ui, "[button]enteranimationskip")
+        if skip_btn is not None:
+            self.logger.info("MD", "Clicking EnterAnimationSkip.")
+            self.client.click_button(path=str(skip_btn.get("path", "")), text="Skip")
+            return True
+
+        # Step C modal: RestBuffPurchaseModalUI (must take precedence over underlying StartBuff panel).
+        rest_confirm_btn = self._find_live_ui_button(ui, "restbuffpurchasemodalui", "[button]confirm")
+        if rest_confirm_btn is not None:
+            if self._in_async_transition_cooldown():
+                return True
+            self._emit_status("MD START BUFFS")
+            self.logger.info("MD", "RestBuffPurchaseModalUI detected; clicking Confirm.")
+            self.client.click_button(path=str(rest_confirm_btn.get("path", "")), text="Confirm")
+            self._after_async_transition_click()
+            return True
+
+        # Step C panel: MD_StartBuff (Prefab_MirrorDungeonStartBuffCardUIPanel(Clone)).
+        start_buff_confirm = self._find_live_ui_button(ui, "mirrordungeonstartbuffcarduipanel", "[button]confirm")
+        if start_buff_confirm is not None:
+            self._emit_status("MD START BUFFS")
+            if self.cfg.mirror.use_starlight_buffs and not self._start_buffs_selected_for_run:
+                card_btns = [
+                    btn
+                    for btn in buttons
+                    if isinstance(btn, dict)
+                    and btn.get("interactable", True) is not False
+                    and "startbuffcarduiwithlevel_md7" in str(btn.get("path", "") or "").lower()
+                    and "[canvasgroup]front/[button]panel" in str(btn.get("path", "") or "").lower()
+                    and str(btn.get("path", "") or "").strip().lower().endswith("/[button]panel")
+                    and "levelbutton" not in str(btn.get("path", "") or "").lower()
+                ]
+                if card_btns:
+                    if self.cfg.mirror.start_buff_priority:
+                        selected_cards: list[dict[str, Any]] = []
+                        seen_keys: set[tuple[str, int, int]] = set()
+                        for pref in self.cfg.mirror.start_buff_priority:
+                            pref_low = str(pref).strip().lower()
+                            if not pref_low:
+                                continue
+                            for card in card_btns:
+                                cx = _extract_int(card, "centerX", "center_x", default=0)
+                                cy = _extract_int(card, "centerY", "center_y", default=0)
+                                cpath = str(card.get("path", "") or "")
+                                ckey = (cpath, cx, cy)
+                                if ckey in seen_keys:
+                                    continue
+                                ctext = str(card.get("text", "") or "").lower()
+                                cid = str(card.get("id", "") or "").strip().lower()
+                                if pref_low in ctext or (cid and cid == pref_low):
+                                    seen_keys.add(ckey)
+                                    selected_cards.append(card)
+                        to_click = selected_cards[:2]
+                    else:
+                        to_click = sorted(
+                            card_btns,
+                            key=lambda b: (
+                                _extract_int(b, "centerX", "center_x", default=0),
+                                -_extract_int(b, "centerY", "center_y", default=0),
+                            ),
+                        )[:2]
+                    for card in to_click:
+                        cx = _extract_int(card, "centerX", "center_x", default=0)
+                        cy = _extract_int(card, "centerY", "center_y", default=0)
+                        ctext = str(card.get("text", "") or "")
+                        self.logger.info("MD", f"Selecting start buff card '{ctext}' at ({cx}, {cy}).")
+                        self._click_button_with_coords(
+                            str(card.get("path", "")),
+                            ctext,
+                            target_x=cx if cx > 0 or cy > 0 else None,
+                            target_y=cy if cx > 0 or cy > 0 else None,
+                        )
+                    self._start_buffs_selected_for_run = True
+            self.logger.info("MD", "Confirming start buff selection (Enter).")
+            self.client.click_button(path=str(start_buff_confirm.get("path", "")), text="Enter")
+            return True
+
+        # Step D: MD_StartGift (Prefab_SelectEgoGiftCategorySetUIPanel(Clone)).
+        if self._ui_has_token(ui, ("selectegogiftcategorysetuipanel",)):
+            self._emit_status("MD START GIFT")
+            select_btn = self._find_live_ui_button(
+                ui, "selectegogiftcategorysetuipanel", "[rect]description/[button]confirm"
+            )
+            if select_btn is not None:
+                if self._in_async_transition_cooldown():
+                    return True
+                self.logger.info("MD", "MD_StartGift: clicking Select.")
+                self.client.click_button(path=str(select_btn.get("path", "")), text="Select")
+                self._after_async_transition_click()
+                return True
+
+            gift_toggles = [
+                btn
+                for btn in buttons
+                if isinstance(btn, dict)
+                and btn.get("interactable", True) is not False
+                and btn.get("isToggle") is True
+                and btn.get("isOn") is False
+                and "egogiftdescription_selectcategorypanel" in str(btn.get("path", "") or "").lower()
+                and "/[text]description" not in str(btn.get("path", "") or "").lower()
+            ]
+            if gift_toggles:
+                gift_btn = gift_toggles[0]
+                gx = _extract_int(gift_btn, "centerX", "center_x", default=0)
+                gy = _extract_int(gift_btn, "centerY", "center_y", default=0)
+                gtext = str(gift_btn.get("text", "") or "")
+                self.logger.info("MD", f"MD_StartGift: toggling gift '{gtext}' at ({gx}, {gy}).")
+                self._click_button_with_coords(
+                    str(gift_btn.get("path", "")),
+                    gtext,
+                    target_x=gx if gx > 0 or gy > 0 else None,
+                    target_y=gy if gx > 0 or gy > 0 else None,
+                )
+                return True
+
+            arch_low = team.primary_archetype.strip().lower()
+            cat_btns = [
+                btn
+                for btn in buttons
+                if isinstance(btn, dict)
+                and btn.get("interactable", True) is not False
+                and "egogiftcategorysetuitogglebutton" in str(btn.get("path", "") or "").lower()
+            ]
+            if not cat_btns:
+                cat_btns = [
+                    btn
+                    for btn in buttons
+                    if isinstance(btn, dict)
+                    and btn.get("interactable", True) is not False
+                    and "egogiftcategorysetui" in str(btn.get("path", "") or "").lower()
+                    and "selectegogiftcategorysetuipanel" in str(btn.get("path", "") or "").lower()
+                    and "[button]confirm" not in str(btn.get("path", "") or "").lower()
+                    and "egogiftdescription_selectcategorypanel" not in str(btn.get("path", "") or "").lower()
+                ]
+            if cat_btns:
+                chosen_cat: dict[str, Any] | None = None
+                if arch_low:
+                    for btn in cat_btns:
+                        if str(btn.get("text", "") or "").strip().lower() == arch_low:
+                            chosen_cat = btn
+                            break
+                    if chosen_cat is None:
+                        for btn in cat_btns:
+                            if arch_low in str(btn.get("text", "") or "").strip().lower():
+                                chosen_cat = btn
+                                break
+                if chosen_cat is None:
+                    chosen_cat = cat_btns[0]
+                cx = _extract_int(chosen_cat, "centerX", "center_x", default=0)
+                cy = _extract_int(chosen_cat, "centerY", "center_y", default=0)
+                ctext = str(chosen_cat.get("text", "") or team.primary_archetype)
+                self.logger.info("MD", f"MD_StartGift: selecting category '{ctext}'.")
+                self._click_button_with_coords(
+                    str(chosen_cat.get("path", "")),
+                    ctext,
+                    target_x=cx if cx > 0 or cy > 0 else None,
+                    target_y=cy if cx > 0 or cy > 0 else None,
+                )
+                return True
+
+        # Step B: MD_Formation (PersonalityFormationUIPanel(Clone)).
+        if self._is_personality_formation_ui(ui):
+            confirm_popup_btn = self._find_live_ui_button(ui, "textokpopup_canvas variant", "[button]ok")
+            if confirm_popup_btn is None:
+                confirm_popup_btn = self._find_live_ui_button(ui, "textokpopup", "[button]ok")
+            if confirm_popup_btn is not None:
+                if self._in_async_transition_cooldown():
+                    return True
+                self._emit_status("MD FORMATION")
+                self.logger.info("MD", "MD_Formation confirm popup detected; clicking Confirm.")
+                self.client.click_button(path=str(confirm_popup_btn.get("path", "")), text="Confirm")
+                self._after_async_transition_click()
+                return True
+
+            slot = 1 if team.formation_id == 0 else team.formation_id
+            toggle_needle = f"[toggle]teamtoggle ({slot})"
+            team_toggle = self._find_live_ui_button(ui, "personalityformationuipanel", toggle_needle)
+            if team_toggle is None:
+                team_toggle = self._find_live_ui_button(ui, toggle_needle)
+            if team_toggle is not None and team_toggle.get("isOn") is False:
+                self._emit_status("MD FORMATION")
+                tx = _extract_int(team_toggle, "centerX", "center_x", default=0)
+                ty = _extract_int(team_toggle, "centerY", "center_y", default=0)
+                self.logger.info("MD", f"MD_Formation: selecting TeamToggle ({slot}).")
+                self._click_button_with_coords(
+                    str(team_toggle.get("path", "")),
+                    team.name,
+                    target_x=tx if tx > 0 or ty > 0 else None,
+                    target_y=ty if tx > 0 or ty > 0 else None,
+                )
+                return True
+
+            start_battle_btn = self._find_live_ui_button(
+                ui, "personalityformationuipanel", "[script]entermanager/[button]startbattle"
+            )
+            if start_battle_btn is None:
+                start_battle_btn = self._find_live_ui_button(ui, "personalityformationuipanel", "[button]startbattle")
+            if start_battle_btn is None:
+                start_battle_btn = self._find_live_ui_button(ui, "[script]entermanager", "[button]startbattle")
+            if start_battle_btn is not None:
+                if self._in_async_transition_cooldown():
+                    return True
+                self._emit_status("MD FORMATION")
+                self.logger.info("MD", "MD_Formation: clicking StartBattle (Confirm).")
+                self.client.click_button(path=str(start_battle_btn.get("path", "")), text="Confirm")
+                self._after_async_transition_click()
+                return True
+
+        # Step A: MD_EntryPopup ([Script]EntryPanel/[Button]Ok).
+        entry_ok_btn = self._find_live_ui_button(ui, "[script]entrypanel", "[button]ok")
+        if entry_ok_btn is not None:
+            if self._in_async_transition_cooldown():
+                return True
+            self._emit_status("MD ENTRANCE")
+            self.logger.info("MD", "MD_EntryPopup detected; clicking Enter.")
+            self.client.click_button(path=str(entry_ok_btn.get("path", "")), text="Enter")
+            self._after_async_transition_click()
+            return True
 
         return False
 
@@ -626,14 +1037,28 @@ class MirrorDungeonRunner:
         return fallback_path
 
     def _handle_reward_popup(self, mirror: dict[str, Any], ui_payload: dict[str, Any] | None = None) -> str:
-        """Handle MirrorDungeonRewardPopup_Season4 using evaluate_md_exit_reward."""
+        """Handle MirrorDungeonRewardPopup_Season4/Season7_MD7 using evaluate_md_exit_reward."""
         self._emit_status("MD EXIT REWARD")
+
+        def _resolve_reward_btn(suffix: str, fallback: str) -> str:
+            low_suffix = suffix.lower()
+            buttons = ui_payload.get("buttons") if isinstance(ui_payload, dict) else None
+            if isinstance(buttons, list):
+                for scope in ("mirrordungeonrewardpopup_season7_md7", "mirrordungeonrewardpopup_season4", "rewardpopup"):
+                    for btn in buttons:
+                        if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                            continue
+                        bpath = str(btn.get("path", "") or "").strip()
+                        bp_low = bpath.lower()
+                        if scope in bp_low and (bp_low == low_suffix or bp_low.endswith("/" + low_suffix)):
+                            return bpath
+            return self._resolve_exact_button_path((suffix,), fallback, ui_payload=ui_payload)
+
         if self.cfg.mirror.save_without_claiming:
             self.logger.info("MD", "save_without_claiming enabled; clicking To List on reward popup.")
-            to_list_path = self._resolve_exact_button_path(
-                ("[Button]Cancel (1)",),
+            to_list_path = _resolve_reward_btn(
+                "[Button]Cancel (1)",
                 "MirrorDungeonRewardPopup_Season4/[Button]Cancel (1)",
-                ui_payload=ui_payload,
             )
             self.client.click_button(path=to_list_path, text="To List")
             return "completed"
@@ -648,37 +1073,34 @@ class MirrorDungeonRunner:
         self.logger.info("MD", decision.reason)
 
         if decision.action == "to_list":
-            to_list_path = self._resolve_exact_button_path(
-                ("[Button]Cancel (1)",),
+            to_list_path = _resolve_reward_btn(
+                "[Button]Cancel (1)",
                 "MirrorDungeonRewardPopup_Season4/[Button]Cancel (1)",
-                ui_payload=ui_payload,
             )
             self.client.click_button(path=to_list_path, text="To List")
             return "completed"
 
         if decision.action == "give_up":
-            cancel_path = self._resolve_exact_button_path(
-                ("[Button]Cancel",),
+            cancel_path = _resolve_reward_btn(
+                "[Button]Cancel",
                 "MirrorDungeonRewardPopup_Season4/[Button]Cancel",
-                ui_payload=ui_payload,
             )
             self.client.click_button(path=cancel_path, text="Give Up Rewards")
             confirm_path = self._resolve_exact_button_path(
-                ("TextOkPopup/[Button]Ok", "[Button]Ok"),
+                ("TextOkPopup Variant/PanelGroup/PopupBase/Container/[Rect]Buttons/[Button]Ok", "TextOkPopup/[Button]Ok", "[Button]Ok"),
                 "TextOkPopup/[Button]Ok",
             )
             self.client.click_button(path=confirm_path, text="Confirm")
             return "completed"
 
         # decision.action == "claim"
-        claim_path = self._resolve_exact_button_path(
-            ("[Button]Confirm",),
+        claim_path = _resolve_reward_btn(
+            "[Button]Confirm",
             "MirrorDungeonRewardPopup_Season4/[Button]Confirm",
-            ui_payload=ui_payload,
         )
         self.client.click_button(path=claim_path, text="Claim")
 
-        for _ in range(3):
+        for _ in range(6):
             if not hasattr(self.client, "get_ui"):
                 break
             try:
@@ -687,24 +1109,60 @@ class MirrorDungeonRunner:
                 break
             if not isinstance(followup_ui, dict):
                 break
+            text_ok_btn = self._find_live_ui_button(followup_ui, "textokpopup", "[button]ok")
+            if text_ok_btn is not None:
+                self.logger.info("MD", "Reward claim follow-up: confirming TextOkPopup.")
+                self.client.click_button(path=str(text_ok_btn.get("path", "")), text="Confirm")
+                continue
+            elem_ok_btn = self._find_live_ui_button(followup_ui, "elementlistpopup", "button_typea_ok")
+            if elem_ok_btn is None:
+                elem_ok_btn = self._find_live_ui_button(followup_ui, "elementlistuipopup", "[button]confirm")
+            if elem_ok_btn is not None:
+                self.logger.info("MD", "Reward claim follow-up: dismissing ElementListPopup.")
+                self.client.click_button(path=str(elem_ok_btn.get("path", "")), text="Confirm")
+                continue
+            bp_ok_btn = self._find_live_ui_button(followup_ui, "battlepasslevelexppopup", "button_typea_ok")
+            if bp_ok_btn is None:
+                bp_ok_btn = self._find_live_ui_button(followup_ui, "battlepasslevelexppopup", "[button]confirm")
+            if bp_ok_btn is not None:
+                self.logger.info("MD", "Reward claim follow-up: dismissing BattlePassLevelExpPopup.")
+                self.client.click_button(path=str(bp_ok_btn.get("path", "")), text="Confirm")
+                continue
+
             match = resolve_ui_graph(followup_ui, mirror, graph=self._get_navigator().graph)
             if match.node == "ConfirmPopup":
                 ok_path = self._resolve_exact_button_path(
-                    ("TextOkPopup/[Button]Ok", "[Button]Ok"),
+                    (
+                        "TextOkPopup Variant/PanelGroup/PopupBase/Container/[Rect]Buttons/[Button]Ok",
+                        "TextOkPopup/[Button]Ok",
+                        "[Button]Ok",
+                    ),
                     "TextOkPopup/[Button]Ok",
                     ui_payload=followup_ui,
                 )
                 self.client.click_button(path=ok_path, text="Confirm")
             elif match.node == "MD_RewardItemListPopup":
                 ok_path = self._resolve_exact_button_path(
-                    ("ElementListUIPopup/[Button]Confirm", "[Button]Confirm", "[Button]Ok"),
+                    (
+                        "ElementListPopup/MainPanel/Button_TypeA_Ok",
+                        "ElementListUIPopup/[Button]Confirm",
+                        "Button_TypeA_Ok",
+                        "[Button]Confirm",
+                        "[Button]Ok",
+                    ),
                     "ElementListUIPopup/[Button]Confirm",
                     ui_payload=followup_ui,
                 )
                 self.client.click_button(path=ok_path, text="Confirm")
             elif match.node == "MD_BattlePassExpPopup":
                 ok_path = self._resolve_exact_button_path(
-                    ("BattlePassLevelExpPopup/[Button]Confirm", "[Button]Confirm", "[Button]Ok"),
+                    (
+                        "BattlePassLevelExpPopup Variant/MainPanel/[Rect]LayoutGroup/Button_TypeA_Ok",
+                        "BattlePassLevelExpPopup/[Button]Confirm",
+                        "Button_TypeA_Ok",
+                        "[Button]Confirm",
+                        "[Button]Ok",
+                    ),
                     "BattlePassLevelExpPopup/[Button]Confirm",
                     ui_payload=followup_ui,
                 )
@@ -1827,6 +2285,7 @@ class MirrorDungeonRunner:
         self._last_async_transition_ts = 0.0
         self._last_proc_confirm = None
         self._shop_refresh_usage.clear()
+        self._start_buffs_selected_for_run = False
 
         for _step in range(self.max_steps):
             if self._is_stopped():
@@ -1924,12 +2383,16 @@ class MirrorDungeonRunner:
                 return "completed"
 
             # 3. Entrance / Lobby (also catch suspended runs when live UI is still on MainUIScene/LoginScene)
+            has_fresh_entry_ui = self._has_fresh_entry_ui(ui_payload, mirror)
             at_main_ui_entrance = (
-                is_running is False
-                or phase in ("ENTRANCE", "LOBBY", "IDLE")
-                or active_panel == "MirrorDungeonEntranceScrollUIPanel"
+                not has_fresh_entry_ui
+                and (
+                    is_running is False
+                    or phase in ("ENTRANCE", "LOBBY", "IDLE")
+                    or active_panel == "MirrorDungeonEntranceScrollUIPanel"
+                )
             )
-            if not at_main_ui_entrance and not run_entered and isinstance(ui_payload, dict):
+            if not at_main_ui_entrance and not has_fresh_entry_ui and not run_entered and isinstance(ui_payload, dict):
                 probe_scene = str(ui_payload.get("scene", "") or "").strip().lower()
                 if "login" in probe_scene:
                     at_main_ui_entrance = True
@@ -1944,11 +2407,30 @@ class MirrorDungeonRunner:
                         "MD_StartGift",
                         "MD_Observation",
                         "MD_Formation",
-                    ):
+                        "MD_EntryPopup",
+                        "MD_RestBuffPurchasePopup",
+                        "MD_EgoGiftInfoPopup",
+                    ) and not self._is_formation_confirm_popup(ui_payload):
                         at_main_ui_entrance = True
 
             if at_main_ui_entrance:
                 if run_entered and is_running is False and not remain_events:
+                    if self._has_end_of_run_ui(ui_payload):
+                        if self._is_reward_popup_ui(ui_payload):
+                            return self._handle_reward_popup(mirror, ui_payload=ui_payload)
+                        if self._handle_ui_overlays(ui_payload=ui_payload):
+                            if self._fatal_error_detected:
+                                return "stopped"
+                            if self.poll_interval_sec > 0.0:
+                                time.sleep(self.poll_interval_sec)
+                            continue
+                        text_ok_btn = self._find_live_ui_button(ui_payload, "textokpopup", "[button]ok")
+                        if text_ok_btn is not None:
+                            self.logger.info("MD", "End-of-run TextOkPopup detected; clicking Confirm.")
+                            self.client.click_button(path=str(text_ok_btn.get("path", "")), text="Confirm")
+                            if self.poll_interval_sec > 0.0:
+                                time.sleep(self.poll_interval_sec)
+                            continue
                     self._emit_status("MD COMPLETE")
                     return "completed"
                 if run_entered and self._handle_ui_overlays(ui_payload=ui_payload):
@@ -1998,11 +2480,16 @@ class MirrorDungeonRunner:
 
             run_entered = True
 
-            # 3b. Handle transient UI overlays (NetworkErrorPopup, FatalErrorPopup, EgoGiftInfoPopup, ReEntry, StageInfo, DungeonFormation)
+            # 3b. Handle transient UI overlays (NetworkErrorPopup, FatalErrorPopup, EgoGiftInfoPopup, ReEntry, StageInfo, DungeonFormation, Victory/Claim chain)
+            # and fresh-start entry panels on MainUIScene (EntryPopup, AnimationSkip, Formation, StartBuff, RestBuffPurchaseModalUI, StartGift).
             if not (remain_events and remain_events[0] in (2, 8)):
                 if self._handle_ui_overlays(ui_payload=ui_payload):
                     if self._fatal_error_detected:
                         return "stopped"
+                    if self.poll_interval_sec > 0.0:
+                        time.sleep(self.poll_interval_sec)
+                    continue
+                if self._handle_fresh_entry_panels(team, ui_payload=ui_payload):
                     if self.poll_interval_sec > 0.0:
                         time.sleep(self.poll_interval_sec)
                     continue

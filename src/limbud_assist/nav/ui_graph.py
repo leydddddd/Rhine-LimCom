@@ -26,6 +26,9 @@ _POPUP_TYPE_TO_NODE: dict[str, str] = {
     "DAILY_LOGIN_EVENT": "AttendancePopup",
     "ATTENDANCE": "AttendancePopup",
     "TEXT_OK": "ConfirmPopup",
+    "TEXTOKPOPUP": "ConfirmPopup",
+    "TEXTOKPOPUP VARIANT": "ConfirmPopup",
+    "TEXTOKPOPUP_CANVAS VARIANT": "ConfirmPopup",
     "ALARM_POPUP": "ConfirmPopup",
     "CONFIRM": "ConfirmPopup",
     "EGO_GIFT_INFO": "MD_EgoGiftInfoPopup",
@@ -34,8 +37,11 @@ _POPUP_TYPE_TO_NODE: dict[str, str] = {
     "MIRRORDUNGEONREWARDPOPUP_SEASON7_MD7": "MD_RewardPopup",
     "MIRROR_DUNGEON_REWARD": "MD_RewardPopup",
     "ELEMENTLISTUIPOPUP": "MD_RewardItemListPopup",
+    "ELEMENTLISTPOPUP": "MD_RewardItemListPopup",
+    "ELEMENTLISTPOPUP VARIANT": "MD_RewardItemListPopup",
     "ELEMENT_LIST": "MD_RewardItemListPopup",
     "BATTLEPASSLEVELEXPPOPUP": "MD_BattlePassExpPopup",
+    "BATTLEPASSLEVELEXPPOPUP VARIANT": "MD_BattlePassExpPopup",
     "BATTLE_PASS_LEVEL_EXP": "MD_BattlePassExpPopup",
     "RESTBUFFPURCHASEMODALUI": "MD_RestBuffPurchasePopup",
     "MIRRORDUNGEONEXITPOPUP": "MD_ExitPopup",
@@ -372,11 +378,17 @@ def _detect_reward_popup(ui_payload: dict[str, Any], mirror_payload: dict[str, A
 
 
 def _detect_reward_item_list_popup(ui_payload: dict[str, Any]) -> bool:
-    return _has_active_panel_match(ui_payload, "elementlistuipopup")
+    if _has_active_panel_match(ui_payload, "elementlistuipopup", "elementlistpopup"):
+        return True
+    return _has_button_path(ui_payload, "elementlistpopup", "button_typea_ok")
 
 
 def _detect_battle_pass_exp_popup(ui_payload: dict[str, Any]) -> bool:
-    return _has_active_panel_match(ui_payload, "battlepasslevelexppopup")
+    if _has_active_panel_match(ui_payload, "battlepasslevelexppopup"):
+        return True
+    return _has_button_path(ui_payload, "battlepasslevelexppopup", "button_typea_ok") or _has_button_path(
+        ui_payload, "battlepasslevelexppopup", "[button]confirm"
+    )
 
 
 def _detect_rest_buff_purchase_popup(ui_payload: dict[str, Any]) -> bool:

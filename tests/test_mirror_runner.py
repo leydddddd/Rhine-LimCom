@@ -2613,3 +2613,437 @@ def test_season5_shop_fuse_roll_leaves_cleanly_and_closes_combine_modal() -> Non
     ]
     assert not any("Item_EgoGiftComposite" in p for p, _ in client.clicks)
     assert any("Season 5 live sub-modal for 'fuse_roll' not wired yet; leaving shop cleanly." in line for line in logs)
+
+
+def test_fresh_start_entry_chain_and_ego_gift_info_dismiss() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            difficulty="normal",
+            run_count=1,
+            auto_claim_achievements=False,
+            use_starlight_buffs=True,
+            start_buff_priority=[],
+            teams=[TeamProfile(formation_id=0, name="Burn Squad", primary_archetype="Burn")],
+        )
+    )
+
+    entry_ok = "[Rect]CheckPopup/PanelGroup/PopupBase/Container/[Script]EntryPanel/[Button]Ok"
+    anim_skip = "MirrorDungeonEnterUI/[Button]EnterAnimationSkip"
+    team_toggle_1 = "PersonalityFormationUIPanel(Clone)/[Rect]Team/[Toggle]TeamToggle (1)"
+    team_toggle_2 = "PersonalityFormationUIPanel(Clone)/[Rect]Team/[Toggle]TeamToggle (2)"
+    form_start = "PersonalityFormationUIPanel(Clone)/[Script]EnterManager/[Button]StartBattle"
+    form_confirm = "TextOkPopup_Canvas Variant(Clone)/PanelGroup/PopupBase/Container/[Rect]Buttons/[Button]Ok"
+    buff_card_path = "Prefab_MirrorDungeonStartBuffCardUIPanel(Clone)/Scroll/Content/StartBuffCardUIWithLevel_MD7(Clone)/[CanvasGroup]Front/[Button]Panel"
+    buff_level_path = "Prefab_MirrorDungeonStartBuffCardUIPanel(Clone)/Scroll/Content/StartBuffCardUIWithLevel_MD7(Clone)/[CanvasGroup]Front/[Button]LevelButton"
+    buff_confirm = "Prefab_MirrorDungeonStartBuffCardUIPanel(Clone)/[Button]Confirm"
+    rest_confirm = "[Script]RestBuffPurchaseModalUI/MainPanel/[Button]Confirm"
+    gift_cat_path = "Prefab_SelectEgoGiftCategorySetUIPanel(Clone)/Categories/EgoGiftCategorySetUIToggleButton"
+    gift_toggle_path = "Prefab_SelectEgoGiftCategorySetUIPanel(Clone)/Gifts/EgoGiftDescription_SelectCategoryPanel(Clone)/[Toggle]Gift"
+    gift_desc_path = "Prefab_SelectEgoGiftCategorySetUIPanel(Clone)/Gifts/EgoGiftDescription_SelectCategoryPanel(Clone)/[Text]Description"
+    gift_select = "Prefab_SelectEgoGiftCategorySetUIPanel(Clone)/[Rect]Description/[Button]Confirm"
+    gift_info_dismiss = "EgoGiftInfoPopup/MainPanel/[Button]ThickBlackBase"
+
+    class FreshEntryClient:
+        def __init__(self) -> None:
+            self.clicks: list[dict[str, Any]] = []
+            self._timeline: list[tuple[dict[str, Any], dict[str, Any]]] = [
+                # Poll 1: Entrance
+                (
+                    {"available": True, "isRunning": False, "dungeonId": -1},
+                    {
+                        "scene": "MainUIScene",
+                        "nav": {"openPanels": ["MIRRORDUNGEONENTRANCESCROLLUIPANEL"]},
+                        "buttons": [{"path": "MirrorDungeonEntranceScrollUIPanel/button_enter", "interactable": True}],
+                    },
+                ),
+                # Poll 2: MD_EntryPopup (isRunning still False, remain_events=[])
+                (
+                    {"available": True, "isRunning": False, "dungeonId": -1, "remainRewardEvents": []},
+                    {
+                        "scene": "MainUIScene",
+                        "buttons": [{"path": entry_ok, "text": "Enter", "interactable": True}],
+                    },
+                ),
+                # Poll 3: EnterAnimationSkip
+                (
+                    {"available": True, "isRunning": False, "dungeonId": -1, "remainRewardEvents": []},
+                    {
+                        "scene": "MainUIScene",
+                        "buttons": [{"path": anim_skip, "text": "Skip", "interactable": True}],
+                    },
+                ),
+                # Poll 4: MD_Formation with formation_id=0 -> maps to slot 1 (isOn=False -> click toggle)
+                (
+                    {"available": True, "isRunning": False, "dungeonId": -1, "remainRewardEvents": []},
+                    {
+                        "scene": "MainUIScene",
+                        "buttons": [
+                            {"path": team_toggle_1, "text": "Team 1", "isToggle": True, "isOn": False, "centerX": 120, "centerY": 800, "interactable": True},
+                            {"path": team_toggle_2, "text": "Team 2", "isToggle": True, "isOn": True, "centerX": 120, "centerY": 700, "interactable": True},
+                            {"path": form_start, "text": "Confirm", "interactable": True},
+                        ],
+                    },
+                ),
+                # Poll 5: MD_Formation with TeamToggle (1) already isOn=True -> click StartBattle
+                (
+                    {"available": True, "isRunning": False, "dungeonId": -1, "remainRewardEvents": []},
+                    {
+                        "scene": "MainUIScene",
+                        "buttons": [
+                            {"path": team_toggle_1, "text": "Team 1", "isToggle": True, "isOn": True, "interactable": True},
+                            {"path": form_start, "text": "Confirm", "interactable": True},
+                        ],
+                    },
+                ),
+                # Poll 6: MD_Formation + TextOkPopup_Canvas Variant -> click Confirm
+                (
+                    {"available": True, "isRunning": False, "dungeonId": -1, "remainRewardEvents": []},
+                    {
+                        "scene": "MainUIScene",
+                        "activePanels": [
+                            {"kind": "UIPopup", "typeName": "TextOkPopup_Canvas Variant", "popupType": "TEXT_OK", "isOpened": True}
+                        ],
+                        "buttons": [
+                            {"path": form_start, "text": "Confirm", "interactable": True},
+                            {"path": form_confirm, "text": "Confirm", "interactable": True},
+                        ],
+                    },
+                ),
+                # Poll 7: MD_StartBuff (3 cards + 1 LevelButton; picks top-left 2 sorted by (centerX, -centerY))
+                (
+                    {"available": True, "isRunning": False, "dungeonId": -1, "remainRewardEvents": []},
+                    {
+                        "scene": "MainUIScene",
+                        "buttons": [
+                            {"path": buff_card_path, "text": "Bottom-Left", "centerX": 200, "centerY": 300, "interactable": True},
+                            {"path": buff_card_path, "text": "Moon Star-shop", "centerX": 200, "centerY": 600, "interactable": True},
+                            {"path": buff_card_path, "text": "Star of the Beginning", "centerX": 100, "centerY": 700, "interactable": True},
+                            {"path": buff_level_path, "text": "Lv+", "centerX": 100, "centerY": 650, "interactable": True},
+                            {"path": buff_confirm, "text": "Enter", "interactable": True},
+                        ],
+                    },
+                ),
+                # Poll 8: MD_StartBuff repeated poll before modal appears -> must NOT re-select buffs!
+                (
+                    {"available": True, "isRunning": False, "dungeonId": -1, "remainRewardEvents": []},
+                    {
+                        "scene": "MainUIScene",
+                        "buttons": [
+                            {"path": buff_card_path, "text": "Star of the Beginning", "centerX": 100, "centerY": 700, "interactable": True},
+                            {"path": buff_confirm, "text": "Enter", "interactable": True},
+                        ],
+                    },
+                ),
+                # Poll 9: RestBuffPurchaseModalUI over underlying StartBuff panel -> click modal Confirm
+                (
+                    {"available": True, "isRunning": False, "dungeonId": -1, "remainRewardEvents": []},
+                    {
+                        "scene": "MainUIScene",
+                        "buttons": [
+                            {"path": buff_confirm, "text": "Enter", "interactable": True},
+                            {"path": rest_confirm, "text": "Confirm", "interactable": True},
+                        ],
+                    },
+                ),
+                # Poll 10: MD_StartGift category selection (Burn)
+                (
+                    {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "remainRewardEvents": []},
+                    {
+                        "scene": "MainUIScene",
+                        "buttons": [
+                            {"path": gift_cat_path, "text": "Bleed", "centerX": 100, "centerY": 600, "interactable": True},
+                            {"path": gift_cat_path, "text": "Burn", "centerX": 100, "centerY": 700, "interactable": True},
+                        ],
+                    },
+                ),
+                # Poll 11: MD_StartGift toggle first unselected gift (skip /[Text]Description)
+                (
+                    {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "remainRewardEvents": []},
+                    {
+                        "scene": "MainUIScene",
+                        "buttons": [
+                            {"path": gift_desc_path, "text": "Desc", "isToggle": True, "isOn": False, "centerX": 500, "centerY": 500, "interactable": True},
+                            {"path": gift_toggle_path, "text": "Already On", "isToggle": True, "isOn": True, "centerX": 300, "centerY": 600, "interactable": True},
+                            {"path": gift_toggle_path, "text": "Hellterfly", "isToggle": True, "isOn": False, "centerX": 400, "centerY": 600, "interactable": True},
+                        ],
+                    },
+                ),
+                # Poll 12: MD_StartGift [Rect]Description/[Button]Confirm interactable -> click Select
+                (
+                    {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "remainRewardEvents": []},
+                    {
+                        "scene": "MainUIScene",
+                        "buttons": [
+                            {"path": gift_toggle_path, "text": "Hellterfly", "isToggle": True, "isOn": False, "centerX": 400, "centerY": 600, "interactable": True},
+                            {"path": gift_select, "text": "Select", "interactable": True},
+                        ],
+                    },
+                ),
+                # Poll 13: EgoGiftInfoPopup on MainUIScene -> dismiss
+                (
+                    {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "remainRewardEvents": []},
+                    {
+                        "scene": "MainUIScene",
+                        "buttons": [{"path": gift_info_dismiss, "text": "", "interactable": True}],
+                    },
+                ),
+                # Poll 14: LoadingScene -> wait
+                (
+                    {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1},
+                    {"scene": "LoadingScene", "buttons": []},
+                ),
+                # Poll 15: Entered MirrorDungeonScene and finished
+                (
+                    {"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True},
+                    {"scene": "MirrorDungeonScene", "buttons": []},
+                ),
+            ]
+            self._idx = 0
+            self._cur = self._timeline[0]
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            self._cur = self._timeline[min(self._idx, len(self._timeline) - 1)]
+            self._idx += 1
+            return dict(self._cur[0])
+
+        def get_ui(self) -> dict[str, Any]:
+            return dict(self._cur[1])
+
+        def click_button(
+            self,
+            path: str = "",
+            text: str = "",
+            target_x: int | None = None,
+            target_y: int | None = None,
+            **_: Any,
+        ) -> dict[str, Any]:
+            self.clicks.append({"path": path, "text": text, "target_x": target_x, "target_y": target_y})
+            return {"ok": True}
+
+    client = FreshEntryClient()
+    runner = MirrorDungeonRunner(cfg, client, db, AssistLogger(), poll_interval_sec=0.0)
+
+    # Regular Sinners screen (openPanels=['FORMATION'], no MD formation buttons) must NOT trigger fresh entry UI.
+    sinners_ui = {"scene": "MainUIScene", "nav": {"openPanels": ["FORMATION"]}, "buttons": [{"path": "FormationUI/Filter", "interactable": True}]}
+    assert runner._has_fresh_entry_ui(sinners_ui, {"isRunning": False, "dungeonId": -1}) is False
+
+    code = runner.run()
+    assert code == 0
+
+    assert client.clicks == [
+        {"path": "MirrorDungeonEntranceScrollUIPanel/btn_normal", "text": "Normal", "target_x": None, "target_y": None},
+        {"path": "MirrorDungeonEntranceScrollUIPanel/WeeklyBonus_auto", "text": "auto", "target_x": None, "target_y": None},
+        {"path": "MirrorDungeonEntranceScrollUIPanel/button_enter", "text": "Enter", "target_x": None, "target_y": None},
+        {"path": entry_ok, "text": "Enter", "target_x": None, "target_y": None},
+        {"path": anim_skip, "text": "Skip", "target_x": None, "target_y": None},
+        {"path": team_toggle_1, "text": "Burn Squad", "target_x": 120, "target_y": 800},
+        {"path": form_start, "text": "Confirm", "target_x": None, "target_y": None},
+        {"path": form_confirm, "text": "Confirm", "target_x": None, "target_y": None},
+        {"path": buff_card_path, "text": "Star of the Beginning", "target_x": 100, "target_y": 700},
+        {"path": buff_card_path, "text": "Moon Star-shop", "target_x": 200, "target_y": 600},
+        {"path": buff_confirm, "text": "Enter", "target_x": None, "target_y": None},
+        {"path": buff_confirm, "text": "Enter", "target_x": None, "target_y": None},
+        {"path": rest_confirm, "text": "Confirm", "target_x": None, "target_y": None},
+        {"path": gift_cat_path, "text": "Burn", "target_x": 100, "target_y": 700},
+        {"path": gift_toggle_path, "text": "Hellterfly", "target_x": 400, "target_y": 600},
+        {"path": gift_select, "text": "Select", "target_x": None, "target_y": None},
+        {"path": gift_info_dismiss, "text": "", "target_x": None, "target_y": None},
+        {"path": "MirrorDungeonClearUI/_btnClaim", "text": "Claim", "target_x": None, "target_y": None},
+        {"path": "MirrorDungeonClearUI/_btnConfirm", "text": "Confirm", "target_x": None, "target_y": None},
+    ]
+
+
+def test_fresh_start_buff_priority_selection() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            auto_claim_achievements=False,
+            use_starlight_buffs=True,
+            start_buff_priority=["cost bonus", "99"],
+        )
+    )
+    buff_card_path = "Prefab_MirrorDungeonStartBuffCardUIPanel(Clone)/Scroll/Content/StartBuffCardUIWithLevel_MD7(Clone)/[CanvasGroup]Front/[Button]Panel"
+    buff_confirm = "Prefab_MirrorDungeonStartBuffCardUIPanel(Clone)/[Button]Confirm"
+
+    class BuffPriorityClient:
+        def __init__(self) -> None:
+            self.clicks: list[dict[str, Any]] = []
+
+        def click_button(
+            self,
+            path: str = "",
+            text: str = "",
+            target_x: int | None = None,
+            target_y: int | None = None,
+            **_: Any,
+        ) -> dict[str, Any]:
+            self.clicks.append({"path": path, "text": text, "target_x": target_x, "target_y": target_y})
+            return {"ok": True}
+
+    client = BuffPriorityClient()
+    runner = MirrorDungeonRunner(cfg, client, db, AssistLogger(), poll_interval_sec=0.0)
+    ui = {
+        "scene": "MainUIScene",
+        "buttons": [
+            {"path": buff_card_path, "id": "1", "text": "Star of the Beginning", "centerX": 100, "centerY": 700, "interactable": True},
+            {"path": buff_card_path, "id": "99", "text": "Extra Gift Slot", "centerX": 500, "centerY": 400, "interactable": True},
+            {"path": buff_card_path, "id": "42", "text": "Starting Cost Bonus", "centerX": 600, "centerY": 300, "interactable": True},
+            {"path": buff_confirm, "text": "Enter", "interactable": True},
+        ],
+    }
+    assert runner._handle_fresh_entry_panels(TeamProfile(name="Burn"), ui_payload=ui) is True
+    assert client.clicks == [
+        {"path": buff_card_path, "text": "Starting Cost Bonus", "target_x": 600, "target_y": 300},
+        {"path": buff_card_path, "text": "Extra Gift Slot", "target_x": 500, "target_y": 400},
+        {"path": buff_confirm, "text": "Enter", "target_x": None, "target_y": None},
+    ]
+
+
+def test_floor5_victory_and_claim_chain_on_mirrordungeon_scene() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            claim_rewards_after_run=True,
+            save_without_claiming=False,
+            auto_claim_achievements=False,
+            teams=[TeamProfile(name="Burn", formation_id=1, primary_archetype="Burn")],
+        )
+    )
+
+    battle_result_ok = "BattleResultPanel_renewal/[Rect]Right/Button_OK"
+    finished_confirm = "MirrorDungeonFinishedPanel/[Button]Confirm"
+    reward_claim = "MirrorDungeonRewardPopup_Season7_MD7/PanelGroup/PopupBase/Container/[Rect]Buttons/[Button]Confirm"
+    reward_to_list = "MirrorDungeonRewardPopup_Season7_MD7/PanelGroup/PopupBase/Container/[Rect]Buttons/[Button]Cancel (1)"
+    spend_modules_ok = "TextOkPopup Variant/PanelGroup/PopupBase/Container/[Rect]Buttons/[Button]Ok"
+    elem_list_ok = "ElementListPopup/MainPanel/Button_TypeA_Ok"
+    bp_exp_ok = "BattlePassLevelExpPopup Variant/MainPanel/[Rect]LayoutGroup/Button_TypeA_Ok"
+
+    class Floor5VictoryClient:
+        def __init__(self) -> None:
+            self.clicks: list[tuple[str, str]] = []
+            self._mirror_seq: list[dict[str, Any]] = [
+                # Poll 1: active run entered on MirrorDungeonScene
+                {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 5, "phase": "BATTLE"},
+                # Poll 2: isRunning flips False on MirrorDungeonScene with BattleResultPanel_renewal
+                {"available": True, "isRunning": False, "isEndDungeon": True, "dungeonId": 1, "currentFloor": 5},
+                # Poll 3: MirrorDungeonFinishedPanel
+                {"available": True, "isRunning": False, "isEndDungeon": True, "dungeonId": 1, "currentFloor": 5},
+                # Poll 4: MirrorDungeonRewardPopup_Season7_MD7 open above MirrorDungeonFinishedPanel
+                {"available": True, "isRunning": False, "isEndDungeon": True, "dungeonId": 1, "currentFloor": 5},
+            ]
+            self._ui_seq: list[dict[str, Any]] = [
+                # Poll 1: battle playback
+                {"scene": "MirrorDungeonScene", "buttons": []},
+                # Poll 2: BattleResultPanel_renewal
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [{"path": battle_result_ok, "text": "Confirm", "interactable": True}],
+                },
+                # Poll 3: MirrorDungeonFinishedPanel
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [{"path": finished_confirm, "text": "Claim Rewards", "interactable": True}],
+                },
+                # Poll 4: MirrorDungeonRewardPopup_Season7_MD7 over MirrorDungeonFinishedPanel
+                {
+                    "scene": "MirrorDungeonScene",
+                    "activePanels": [
+                        {"kind": "UIPopup", "typeName": "MirrorDungeonRewardPopup_Season7_MD7", "isOpened": True}
+                    ],
+                    "buttons": [
+                        {"path": finished_confirm, "text": "Claim Rewards", "interactable": True},
+                        {"path": reward_claim, "name": "[Button]Confirm", "text": "Claim", "interactable": True},
+                        {"path": reward_to_list, "name": "[Button]Cancel (1)", "text": "To List", "interactable": True},
+                    ],
+                },
+                # Follow-up 1 inside _handle_reward_popup: TextOkPopup Variant (spend modules)
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [
+                        {"path": finished_confirm, "text": "Claim Rewards", "interactable": True},
+                        {"path": spend_modules_ok, "name": "[Button]Ok", "text": "Confirm", "interactable": True},
+                    ],
+                },
+                # Follow-up 2 inside _handle_reward_popup: ElementListPopup
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [{"path": elem_list_ok, "name": "Button_TypeA_Ok", "text": "Confirm", "interactable": True}],
+                },
+                # Follow-up 3 inside _handle_reward_popup: BattlePassLevelExpPopup Variant
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [{"path": bp_exp_ok, "name": "Button_TypeA_Ok", "text": "Confirm", "interactable": True}],
+                },
+                # Follow-up 4: done (MainLobbyUIPanel)
+                {
+                    "scene": "MainUIScene",
+                    "activePanels": [{"kind": "UIPanel", "typeName": "MainLobbyUIPanel", "isOpened": True}],
+                    "buttons": [],
+                },
+            ]
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_account(self) -> dict[str, Any]:
+            return {"currencies": {"enkephalinModules": 20}}
+
+        def get_battle_state(self) -> dict[str, Any]:
+            return {"phase": "RUN_BATTLE", "round": 3}
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            if len(self._mirror_seq) > 1:
+                return dict(self._mirror_seq.pop(0))
+            return dict(self._mirror_seq[0])
+
+        def get_ui(self) -> dict[str, Any]:
+            if len(self._ui_seq) > 1:
+                return dict(self._ui_seq.pop(0))
+            return dict(self._ui_seq[0])
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    client = Floor5VictoryClient()
+    runner = MirrorDungeonRunner(cfg, client, db, AssistLogger(), poll_interval_sec=0.0)
+
+    # Guard check: _handle_ui_overlays must NOT click MirrorDungeonFinishedPanel when reward modal is open above it.
+    modal_over_finished_ui = {
+        "scene": "MirrorDungeonScene",
+        "buttons": [
+            {"path": finished_confirm, "text": "Claim Rewards", "interactable": True},
+            {"path": reward_claim, "text": "Claim", "interactable": True},
+        ],
+    }
+    assert runner._handle_ui_overlays(modal_over_finished_ui) is False
+    assert client.clicks == []
+
+    code = runner.run()
+    assert code == 0
+    assert client.clicks == [
+        (battle_result_ok, "Confirm"),
+        (finished_confirm, "Claim Rewards"),
+        (reward_claim, "Claim"),
+        (spend_modules_ok, "Confirm"),
+        (elem_list_ok, "Confirm"),
+        (bp_exp_ok, "Confirm"),
+    ]
