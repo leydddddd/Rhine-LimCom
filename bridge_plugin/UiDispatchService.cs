@@ -19,6 +19,8 @@ internal sealed class UiDispatchService
     {
         "btn_purchaselevel",
         "[button]quit",
+        "button_allcacheclear",
+        "clear all caches",
         "paidgachabutton",
         "10gachabutton",
         "1gachabutton",
