@@ -1156,9 +1156,17 @@ internal sealed class MirrorService
                 writer.WriteStartArray("slots");
                 try
                 {
+                    var giftButtonPathsById = new Dictionary<int, string>();
+                    var fallbackGiftButtonPaths = new List<string>();
+                    if (uiActive && UnityLookup.IsUnityAlive(shopUi))
+                    {
+                        CollectShopEgoGiftButtonPaths(shopUi!, giftButtonPathsById, fallbackGiftButtonPaths);
+                    }
+
                     var slots = shopData.GetShopProductSlotFormats();
                     if (slots != null)
                     {
+                        var egoGiftOrdinal = 0;
                         for (var i = 0; i < slots.Count; i++)
                         {
                             var slot = slots[i];
@@ -1169,6 +1177,7 @@ internal sealed class MirrorService
                             int slotState;
                             bool isSoldOut;
                             var price = 0;
+                            var buttonPath = string.Empty;
                             try
                             {
                                 slotType = slot.t ?? string.Empty;
@@ -1188,6 +1197,20 @@ internal sealed class MirrorService
                                     catch
                                     {
                                     }
+
+                                    if (uiActive)
+                                    {
+                                        if (giftButtonPathsById.TryGetValue(slotId, out var directPath))
+                                        {
+                                            buttonPath = directPath;
+                                        }
+                                        else if (egoGiftOrdinal < fallbackGiftButtonPaths.Count)
+                                        {
+                                            buttonPath = fallbackGiftButtonPaths[egoGiftOrdinal];
+                                        }
+                                    }
+
+                                    egoGiftOrdinal++;
                                 }
                             }
                             catch
@@ -1203,6 +1226,7 @@ internal sealed class MirrorService
                             writer.WriteNumber("state", slotState);
                             writer.WriteBoolean("isSoldOut", isSoldOut);
                             writer.WriteNumber("price", price);
+                            writer.WriteString("buttonPath", buttonPath);
                             writer.WriteEndObject();
                         }
                     }
@@ -1229,6 +1253,122 @@ internal sealed class MirrorService
         finally
         {
             writer.WriteEndObject();
+        }
+    }
+
+    private static int ParseTrailingParenIndex(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            return 0;
+        }
+
+        var open = name.LastIndexOf('(');
+        var close = name.LastIndexOf(')');
+        if (open >= 0 && close > open + 1)
+        {
+            var inner = name.Substring(open + 1, close - open - 1).Trim();
+            if (int.TryParse(inner, out var idx) && idx >= 0)
+            {
+                return idx;
+            }
+        }
+
+        return 0;
+    }
+
+    private static void CollectShopEgoGiftButtonPaths(
+        MirrorDungeonShopUIController shopUi,
+        Dictionary<int, string> giftButtonPathsById,
+        List<string> fallbackGiftButtonPaths)
+    {
+        try
+        {
+            var slotMgr = shopUi._shopItemManager;
+            var egoList = UnityLookup.IsUnityAlive(slotMgr) ? slotMgr!._egoGiftItemList : null;
+            if (egoList != null)
+            {
+                for (var i = 0; i < egoList.Count; i++)
+                {
+                    var slotUi = egoList[i];
+                    if (!UnityLookup.IsUnityAlive(slotUi) || !slotUi!.gameObject.activeInHierarchy)
+                    {
+                        continue;
+                    }
+
+                    var itemId = 0;
+                    try { itemId = slotUi._item != null ? slotUi._item.GetId() : 0; } catch { }
+                    var btn = UnityLookup.IsUnityAlive(slotUi.btn_main) ? slotUi.btn_main : null;
+                    if (!UnityLookup.IsUnityAlive(btn))
+                    {
+                        continue;
+                    }
+
+                    var path = UnityLookup.GetHierarchyPath(btn!.transform);
+                    if (string.IsNullOrEmpty(path))
+                    {
+                        continue;
+                    }
+
+                    if (itemId > 0 && !giftButtonPathsById.ContainsKey(itemId))
+                    {
+                        giftButtonPathsById[itemId] = path;
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            var buttons = shopUi.GetComponentsInChildren<global::UIButton>(false);
+            var matched = new List<(int Suffix, string Path)>();
+            if (buttons != null)
+            {
+                for (var i = 0; i < buttons.Length; i++)
+                {
+                    var btn = buttons[i];
+                    if (!UnityLookup.IsUnityAlive(btn) || !btn!.gameObject.activeInHierarchy)
+                    {
+                        continue;
+                    }
+
+                    var name = btn.name ?? string.Empty;
+                    var path = UnityLookup.GetHierarchyPath(btn.transform);
+                    if (name.StartsWith("DungeonShop_ProductItem_Season5_EgoGift", StringComparison.OrdinalIgnoreCase))
+                    {
+                        matched.Add((ParseTrailingParenIndex(name), path));
+                    }
+                    else if (path.Contains("DungeonShop_ProductItem_Season5_EgoGift", StringComparison.OrdinalIgnoreCase) &&
+                             !path.Contains("btn_egoGift", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var markerIdx = path.IndexOf("DungeonShop_ProductItem_Season5_EgoGift", StringComparison.OrdinalIgnoreCase);
+                        var segmentEnd = path.IndexOf('/', markerIdx);
+                        var segment = segmentEnd > markerIdx ? path.Substring(markerIdx, segmentEnd - markerIdx) : path.Substring(markerIdx);
+                        matched.Add((ParseTrailingParenIndex(segment), path));
+                    }
+                }
+            }
+
+            matched.Sort((a, b) =>
+            {
+                var cmp = a.Suffix.CompareTo(b.Suffix);
+                return cmp != 0 ? cmp : string.CompareOrdinal(a.Path, b.Path);
+            });
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < matched.Count; i++)
+            {
+                if (seen.Add(matched[i].Path))
+                {
+                    fallbackGiftButtonPaths.Add(matched[i].Path);
+                }
+            }
+        }
+        catch
+        {
         }
     }
 

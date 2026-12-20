@@ -1465,3 +1465,401 @@ def test_login_scene_triggers_navigation_to_entrance() -> None:
     assert any("LowerMenuButtonSlot (2)" in p for p in paths)
     assert any("EnterMirrorDungeon" in p for p in paths)
     assert "MirrorDungeonEntranceScrollUIPanel/button_enter" in paths
+
+
+def test_popup_transition_race_guard_mounting_trial_waits_without_bleeding_confirm() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            auto_claim_achievements=False,
+            teams=[TeamProfile(formation_id=0, name="Team #1", primary_archetype="Burn")],
+        )
+    )
+
+    class RaceClient:
+        def __init__(self) -> None:
+            self.clicks: list[tuple[str, str]] = []
+            self._mirror_seq: list[dict[str, Any]] = [
+                # Race tick 1: remainRewardEvents already moved to [5], but egoGiftSelect is NOT active yet
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 1,
+                    "remainRewardEvents": [{"rewardType": "CheckStageReward_EgoGiftWithEnemyBuff"}],
+                    "battleRewardPopup": {"active": False, "cards": []},
+                    "egoGiftSelect": {"active": False, "isMountingTrial": False, "items": []},
+                },
+                # Race tick 2: still closing BattleRewardCardPopup while egoGiftSelect is still inactive
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 1,
+                    "remainRewardEvents": [{"rewardType": "CheckStageReward_EgoGiftWithEnemyBuff"}],
+                    "battleRewardPopup": {"active": False, "cards": []},
+                    "egoGiftSelect": {"active": True, "isMountingTrial": False, "items": []},
+                },
+                # Ready tick: Mounting Trial panel is active with items
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 1,
+                    "remainRewardEvents": [{"rewardType": "CheckStageReward_EgoGiftWithEnemyBuff"}],
+                    "egoGiftSelect": {
+                        "active": True,
+                        "isMountingTrial": True,
+                        "items": [
+                            {"egoGiftId": 102, "buttonPath": "SelectEgoGiftWithEnemyBuffPanel/Item_0"},
+                            {"egoGiftId": 101, "buttonPath": "SelectEgoGiftWithEnemyBuffPanel/Item_1"},
+                        ],
+                    },
+                },
+                {"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True},
+            ]
+            self._ui_seq: list[dict[str, Any]] = [
+                # Still-closing MirrorDungeonBattleRewardCardPopup visible on race tick 1
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [
+                        {
+                            "path": "MirrorDungeonBattleRewardCardPopup/PanelGroup/PopupBase/Button_Confirm",
+                            "name": "Button_Confirm",
+                            "text": "Confirm",
+                            "interactable": True,
+                        }
+                    ],
+                },
+                # Still-closing MirrorDungeonBattleRewardCardPopup visible on race tick 2
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [
+                        {
+                            "path": "MirrorDungeonBattleRewardCardPopup/PanelGroup/PopupBase/Button_Confirm",
+                            "name": "Button_Confirm",
+                            "text": "Confirm",
+                            "interactable": True,
+                        }
+                    ],
+                },
+                # Ready tick: SelectEgoGiftWithEnemyBuffPanel confirm visible
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [
+                        {
+                            "path": "SelectEgoGiftWithEnemyBuffPanel/[Button]Confirm",
+                            "name": "[Button]Confirm",
+                            "text": "Confirm",
+                            "interactable": True,
+                        }
+                    ],
+                },
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [
+                        {
+                            "path": "SelectEgoGiftWithEnemyBuffPanel/[Button]Confirm",
+                            "name": "[Button]Confirm",
+                            "text": "Confirm",
+                            "interactable": True,
+                        }
+                    ],
+                },
+                {"scene": "MirrorDungeonScene", "buttons": []},
+            ]
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_ui(self) -> dict[str, Any]:
+            if len(self._ui_seq) > 1:
+                return dict(self._ui_seq.pop(0))
+            return dict(self._ui_seq[0])
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            if len(self._mirror_seq) > 1:
+                return dict(self._mirror_seq.pop(0))
+            return dict(self._mirror_seq[0])
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    client = RaceClient()
+    logs: list[str] = []
+    code = MirrorDungeonRunner(
+        cfg,
+        client,
+        db,
+        AssistLogger(on_line=logs.append),
+        poll_interval_sec=0.0,
+    ).run()
+    assert code == 0
+    # Must NEVER bleed onto MirrorDungeonBattleRewardCardPopup/Button_Confirm
+    assert not any("BattleRewardCardPopup" in p for p, _ in client.clicks)
+    assert ("SelectEgoGiftWithEnemyBuffPanel/Item_1", "Pair_1") in client.clicks
+    assert ("SelectEgoGiftWithEnemyBuffPanel/[Button]Confirm", "") in client.clicks
+    assert any("Waiting for SelectEgoGiftWithEnemyBuffPanel to open" in line for line in logs)
+
+
+def test_season5_shop_multistep_flow_completes_without_stalls() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            auto_claim_achievements=False,
+            teams=[TeamProfile(formation_id=0, name="Burn Squad", primary_archetype="Burn")],
+            shop=ShopStrategyConfig(
+                cost_reserve=50,
+                max_normal_refresh=0,
+                max_keyword_refresh=1,
+                do_not_enhance=True,
+                do_not_fuse=True,
+                skill_replacement=False,
+                do_not_sell=True,
+            ),
+        )
+    )
+
+    gift_slot_path = (
+        "MirrorDungeonShopUI_Season5/[Rect]ShopUI/[Script]ProductListScrollView/rect_shop/"
+        "Scroll View/Viewport/Buttons/DungeonShop_ProductItem_Season5_EgoGift (1)"
+    )
+    kw_burn_btn = (
+        "[Rect]MirrorDungeonKeywordRefreshPopup/MainPanel/Grid/[Button]MirrorDungeonKeywordButton (0)"
+    )
+    kw_confirm_btn = "[Rect]MirrorDungeonKeywordRefreshPopup/MainPanel/[Button]Confirm"
+    purchase_confirm_btn = "[Rect]EgoGiftPurchasePopup/MainPanel/[Button]Confirm"
+    leave_btn = "MirrorDungeonShopUI_Season5/[Script]JudgeButton/[Button]ButtonPanel"
+    ok_leave_btn = "TextOkPopup Variant/PanelGroup/PopupBase/Container/[Rect]Buttons/[Button]Ok"
+
+    base_shop_buttons = [
+        {"path": "MirrorDungeonShopUI_Season5/Item_RefreshKeyword", "text": "Keyword Refresh", "interactable": True},
+        {"path": gift_slot_path, "name": "DungeonShop_ProductItem_Season5_EgoGift (1)", "text": "", "interactable": True},
+        {"path": leave_btn, "text": "Leave", "interactable": True},
+    ]
+
+    class Season5ShopClient:
+        def __init__(self) -> None:
+            self.clicks: list[tuple[str, str]] = []
+            self._mirror_seq: list[dict[str, Any]] = [
+                # Step 1: free keyword refresh available -> click Item_RefreshKeyword
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 2,
+                    "cost": 300,
+                    "ownedGiftIds": [],
+                    "shop": {
+                        "active": True,
+                        "refreshCount": 0,
+                        "fre": 0,
+                        "fkre": 1,
+                        "slots": [],
+                    },
+                },
+                # Step 2: MirrorDungeonKeywordRefreshPopup open -> Burn + Refresh
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 2,
+                    "cost": 300,
+                    "ownedGiftIds": [],
+                    "shop": {
+                        "active": True,
+                        "refreshCount": 0,
+                        "fre": 0,
+                        "fkre": 1,
+                        "slots": [],
+                    },
+                },
+                # Step 3: Burn gift 101 now stocked with live buttonPath -> click slot
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 2,
+                    "cost": 300,
+                    "ownedGiftIds": [],
+                    "shop": {
+                        "active": True,
+                        "refreshCount": 1,
+                        "keywordRefreshesUsed": 1,
+                        "fre": 0,
+                        "fkre": 0,
+                        "slots": [
+                            {
+                                "type": "eg",
+                                "giftId": 101,
+                                "price": 120,
+                                "isSoldOut": False,
+                                "buttonPath": gift_slot_path,
+                            }
+                        ],
+                    },
+                },
+                # Step 4: EgoGiftPurchasePopup open -> Purchase
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 2,
+                    "cost": 300,
+                    "ownedGiftIds": [],
+                    "shop": {
+                        "active": True,
+                        "refreshCount": 1,
+                        "keywordRefreshesUsed": 1,
+                        "fre": 0,
+                        "fkre": 0,
+                        "slots": [
+                            {
+                                "type": "eg",
+                                "giftId": 101,
+                                "price": 120,
+                                "isSoldOut": False,
+                                "buttonPath": gift_slot_path,
+                            }
+                        ],
+                    },
+                },
+                # Step 5: Purchased! Sold out -> click Leave
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 2,
+                    "cost": 180,
+                    "ownedGiftIds": [101],
+                    "shop": {
+                        "active": True,
+                        "refreshCount": 1,
+                        "keywordRefreshesUsed": 1,
+                        "fre": 0,
+                        "fkre": 0,
+                        "slots": [
+                            {
+                                "type": "eg",
+                                "giftId": 101,
+                                "price": 120,
+                                "isSoldOut": True,
+                                "buttonPath": gift_slot_path,
+                            }
+                        ],
+                    },
+                },
+                # Step 6: TextOkPopup open -> confirm Leave
+                {
+                    "available": True,
+                    "isRunning": True,
+                    "dungeonId": 1,
+                    "currentFloor": 2,
+                    "cost": 180,
+                    "ownedGiftIds": [101],
+                    "shop": {
+                        "active": True,
+                        "refreshCount": 1,
+                        "keywordRefreshesUsed": 1,
+                        "fre": 0,
+                        "fkre": 0,
+                        "slots": [],
+                    },
+                },
+                {"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True},
+            ]
+            self._ui_seq: list[dict[str, Any]] = [
+                {"scene": "MirrorDungeonScene", "buttons": list(base_shop_buttons)},
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [
+                        {
+                            "path": "[Rect]MirrorDungeonKeywordRefreshPopup/MainPanel/Grid/[Button]MirrorDungeonKeywordButton (1)",
+                            "text": "Bleed",
+                            "interactable": True,
+                        },
+                        {"path": kw_burn_btn, "text": "Burn", "interactable": True},
+                        {"path": kw_confirm_btn, "text": "Refresh", "interactable": True},
+                    ],
+                },
+                {"scene": "MirrorDungeonScene", "buttons": list(base_shop_buttons)},
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [{"path": purchase_confirm_btn, "text": "Purchase", "interactable": True}],
+                },
+                {"scene": "MirrorDungeonScene", "buttons": list(base_shop_buttons)},
+                {
+                    "scene": "MirrorDungeonScene",
+                    "buttons": [{"path": ok_leave_btn, "text": "Confirm", "interactable": True}],
+                },
+                {"scene": "MirrorDungeonScene", "buttons": []},
+            ]
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_ui(self) -> dict[str, Any]:
+            if len(self._ui_seq) > 1:
+                return dict(self._ui_seq.pop(0))
+            return dict(self._ui_seq[0])
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            if len(self._mirror_seq) > 1:
+                return dict(self._mirror_seq.pop(0))
+            return dict(self._mirror_seq[0])
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    client = Season5ShopClient()
+    logs: list[str] = []
+    # Use a tight stall_limit=2 to confirm open popup / cost / refreshCount changes prevent false stalls
+    code = MirrorDungeonRunner(
+        cfg,
+        client,
+        db,
+        AssistLogger(on_line=logs.append),
+        poll_interval_sec=0.0,
+        stall_limit=2,
+    ).run()
+    assert code == 0
+    assert not any("State stalled" in line for line in logs)
+    assert client.clicks[:7] == [
+        ("MirrorDungeonShopUI_Season5/Item_RefreshKeyword", "Burn"),
+        (kw_burn_btn, "Burn"),
+        (kw_confirm_btn, "Refresh"),
+        (gift_slot_path, "101"),
+        (purchase_confirm_btn, "Purchase"),
+        (leave_btn, "Leave"),
+        (ok_leave_btn, "Confirm"),
+    ]
+
+
+def test_config_allows_formation_id_zero(tmp_path: Any) -> None:
+    from limbud_assist.config import load_config, save_config
+
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            teams=[TeamProfile(formation_id=0, name="Team #1", primary_archetype="Burn")]
+        )
+    )
+    cfg_path = tmp_path / "config.yaml"
+    save_config(cfg, cfg_path)
+    loaded = load_config(cfg_path)
+    assert loaded.mirror.teams[0].formation_id == 0

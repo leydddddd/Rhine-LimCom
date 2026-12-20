@@ -318,7 +318,7 @@ def _sanitize_team(raw: dict[str, Any], index: int) -> TeamProfile:
     if not isinstance(secondary, str) or (secondary != "" and secondary not in VALID_ARCHETYPES):
         secondary = defaults.secondary_archetype
     return TeamProfile(
-        formation_id=_safe_int(raw.get("formation_id"), index + 1, min_value=1),
+        formation_id=_safe_int(raw.get("formation_id"), index + 1, min_value=0),
         name=_safe_str(raw.get("name"), f"Team #{index + 1}", allow_empty=False),
         enabled=_safe_bool(raw.get("enabled"), defaults.enabled),
         primary_archetype=_safe_enum(raw.get("primary_archetype"), VALID_ARCHETYPES, defaults.primary_archetype),

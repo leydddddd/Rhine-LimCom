@@ -690,10 +690,19 @@ class MirrorDungeonRunner:
             return enabled
         return list(self.cfg.mirror.teams[:1]) if self.cfg.mirror.teams else [TeamProfile()]
 
-    def _handle_process_event(self, proc: int, mirror: dict[str, Any], team: TeamProfile, floor: int) -> str | None:
+    def _handle_process_event(
+        self,
+        proc: int,
+        mirror: dict[str, Any],
+        team: TeamProfile,
+        floor: int,
+        *,
+        ui_payload: dict[str, Any] | None = None,
+    ) -> str | None:
         """Handle a single MIRROR_DUNGEON_PROCESS_TYPES state.
 
-        Returns 'completed' if the run should exit immediately, else None to continue loop.
+        Returns 'completed' to exit immediately, 'wait' when awaiting popup transition,
+        else None to continue loop.
         """
         if proc == 9:
             self.logger.info("MD", "AskEnterInfinityMirrorFloor (9) -> declining & exiting cleanly (v1 floor cap).")
@@ -780,6 +789,11 @@ class MirrorDungeonRunner:
                 return "completed"
 
             self._emit_status(f"MD F{floor} · THEME")
+            if isinstance(mirror.get("themeSelection"), dict):
+                raw_theme_sel = mirror["themeSelection"]
+                if raw_theme_sel.get("active") is not True or raw_theme_sel.get("panelActive") is False:
+                    self.logger.info("MD", "Waiting for MirrorDungeonSelectThemeUIPanel to open...")
+                    return "wait"
             theme_sel = mirror.get("themeSelection") if isinstance(mirror.get("themeSelection"), dict) else {}
             raw_themes = (
                 mirror.get("themePacks")
@@ -856,6 +870,11 @@ class MirrorDungeonRunner:
 
         if proc == 6:
             self._emit_status(f"MD F{floor} · REWARD")
+            if isinstance(mirror.get("battleRewardPopup"), dict):
+                raw_br = mirror["battleRewardPopup"]
+                if raw_br.get("active") is not True or not raw_br.get("cards"):
+                    self.logger.info("MD", "Waiting for MirrorDungeonBattleRewardCardPopup to open...")
+                    return "wait"
             br_popup = mirror.get("battleRewardPopup") if isinstance(mirror.get("battleRewardPopup"), dict) else {}
             cards = (
                 mirror.get("rewardCards")
@@ -876,21 +895,36 @@ class MirrorDungeonRunner:
             )
             self.logger.info("MD", f"Selected battle reward card index {card_idx}.")
             self.client.click_button(path=card_path, text=f"Card_{card_idx}")
-            confirm_path = self._resolve_ui_button_path(
+            confirm_ui = self._fetch_ui_for_confirm(ui_payload)
+            confirm_path = self._resolve_popup_confirm_path(
                 (
+                    "MirrorDungeonBattleRewardCardPopup/PanelGroup/PopupBase/Button_Confirm",
                     "MirrorDungeonBattleRewardCardPopup/Button_Confirm",
                     "MirrorDungeonBattleRewardPopup/Button_Confirm",
                     "MirrorDungeonBattleRewardPopup/btn_confirm",
-                    "Button_Confirm",
                 ),
+                ("MirrorDungeonBattleRewardCardPopup", "MirrorDungeonBattleRewardPopup"),
                 "MirrorDungeonBattleRewardPopup/_btnConfirm",
-                text_hint="Confirm",
+                ui_payload=confirm_ui,
             )
-            self.client.click_button(path=confirm_path, text="Confirm")
+            if confirm_path is None:
+                self.logger.info("MD", "BattleRewardPopup confirm button not yet active; waiting.")
+                return "wait"
+            confirm_text = (
+                ""
+                if confirm_path != "MirrorDungeonBattleRewardPopup/_btnConfirm"
+                else "Confirm"
+            )
+            self.client.click_button(path=confirm_path, text=confirm_text)
             return None
 
         if proc in (4, 13):
             self._emit_status(f"MD F{floor} · GIFT")
+            if isinstance(mirror.get("egoGiftSelect"), dict):
+                raw_ego_sel = mirror["egoGiftSelect"]
+                if raw_ego_sel.get("active") is not True or not raw_ego_sel.get("items"):
+                    self.logger.info("MD", "Waiting for SelectEgoGiftPanel to open...")
+                    return "wait"
             ego_sel = mirror.get("egoGiftSelect") if isinstance(mirror.get("egoGiftSelect"), dict) else {}
             offered = _extract_offered_gift_ids(mirror)
             gift_btn_paths: dict[int, str] = {}
@@ -916,16 +950,31 @@ class MirrorDungeonRunner:
                 path=gift_btn_paths.get(chosen_gid, f"SelectEgoGiftPanel/Gift_{chosen_gid}"),
                 text=str(chosen_gid),
             )
-            confirm_path = self._resolve_ui_button_path(
+            confirm_ui = self._fetch_ui_for_confirm(ui_payload)
+            confirm_path = self._resolve_popup_confirm_path(
                 ("SelectEgoGiftPanel/[Button]Confirm", "SelectEgoGiftPanel/btn_confirm"),
+                ("SelectEgoGiftPanel",),
                 "SelectEgoGiftPanel/_btnConfirm",
-                text_hint="Confirm",
+                ui_payload=confirm_ui,
             )
-            self.client.click_button(path=confirm_path, text="Confirm")
+            if confirm_path is None:
+                self.logger.info("MD", "SelectEgoGiftPanel confirm button not yet active; waiting.")
+                return "wait"
+            confirm_text = "" if confirm_path != "SelectEgoGiftPanel/_btnConfirm" else "Confirm"
+            self.client.click_button(path=confirm_path, text=confirm_text)
             return None
 
         if proc == 5:
             self._emit_status(f"MD F{floor} · TRIAL")
+            if isinstance(mirror.get("egoGiftSelect"), dict):
+                raw_ego_sel = mirror["egoGiftSelect"]
+                if (
+                    raw_ego_sel.get("active") is not True
+                    or raw_ego_sel.get("isMountingTrial") is not True
+                    or not raw_ego_sel.get("items")
+                ):
+                    self.logger.info("MD", "Waiting for SelectEgoGiftWithEnemyBuffPanel to open...")
+                    return "wait"
             ego_sel = mirror.get("egoGiftSelect") if isinstance(mirror.get("egoGiftSelect"), dict) else {}
             pairs = (
                 mirror.get("mountingTrials")
@@ -950,12 +999,18 @@ class MirrorDungeonRunner:
             )
             self.logger.info("MD", f"Selected Mounting Trial pair index {pair_idx}.")
             self.client.click_button(path=pair_path, text=f"Pair_{pair_idx}")
-            confirm_path = self._resolve_ui_button_path(
+            confirm_ui = self._fetch_ui_for_confirm(ui_payload)
+            confirm_path = self._resolve_popup_confirm_path(
                 ("SelectEgoGiftWithEnemyBuffPanel/[Button]Confirm", "SelectEgoGiftWithEnemyBuffPanel/btn_confirm"),
+                ("SelectEgoGiftWithEnemyBuffPanel",),
                 "SelectEgoGiftWithEnemyBuffPanel/_btnConfirm",
-                text_hint="Confirm",
+                ui_payload=confirm_ui,
             )
-            self.client.click_button(path=confirm_path, text="Confirm")
+            if confirm_path is None:
+                self.logger.info("MD", "SelectEgoGiftWithEnemyBuffPanel confirm button not yet active; waiting.")
+                return "wait"
+            confirm_text = "" if confirm_path != "SelectEgoGiftWithEnemyBuffPanel/_btnConfirm" else "Confirm"
+            self.client.click_button(path=confirm_path, text=confirm_text)
             return None
 
         if proc == 11:
@@ -980,8 +1035,192 @@ class MirrorDungeonRunner:
         self.client.click_button(path="MirrorDungeonPopup/_btnConfirm", text="Confirm")
         return None
 
-    def _handle_shop(self, mirror: dict[str, Any], team: TeamProfile, floor: int, cost: int) -> None:
+    def _fetch_ui_for_confirm(self, ui_payload: dict[str, Any] | None) -> dict[str, Any] | None:
+        if hasattr(self.client, "get_ui"):
+            try:
+                fresh = self.client.get_ui()
+                if isinstance(fresh, dict):
+                    return fresh
+            except BridgeError:
+                pass
+        return ui_payload
+
+    def _resolve_popup_confirm_path(
+        self,
+        candidates: tuple[str, ...],
+        required_substrings: tuple[str, ...],
+        fallback_path: str,
+        *,
+        ui_payload: dict[str, Any] | None = None,
+    ) -> str | None:
+        """Resolve a popup-scoped confirm button; never bleed onto another popup when live UI has buttons."""
+        buttons = ui_payload.get("buttons") if isinstance(ui_payload, dict) else None
+        has_live_buttons = isinstance(buttons, list) and len(buttons) > 0
+        resolved = self._resolve_ui_button_path(
+            candidates,
+            fallback_path,
+            text_hint="Confirm",
+            ui_payload=ui_payload,
+        )
+        if not has_live_buttons:
+            return resolved
+        req_lows = tuple(s.lower() for s in required_substrings)
+        if resolved != fallback_path and any(r in resolved.lower() for r in req_lows):
+            return resolved
+        # Check if any live button matches the required popup scope + Confirm
+        for btn in buttons:
+            if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                continue
+            bpath = str(btn.get("path", "") or "").strip()
+            bpath_low = bpath.lower()
+            if bpath and any(r in bpath_low for r in req_lows) and "confirm" in bpath_low:
+                return bpath
+        return None
+
+    @staticmethod
+    def _season5_ego_gift_buttons(ui_payload: dict[str, Any] | None) -> list[str]:
+        if not isinstance(ui_payload, dict):
+            return []
+        buttons = ui_payload.get("buttons")
+        if not isinstance(buttons, list):
+            return []
+        matched: list[tuple[int, str]] = []
+        for btn in buttons:
+            if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                continue
+            bpath = str(btn.get("path", "") or "").strip()
+            bname = str(btn.get("name", "") or "").strip()
+            if "DungeonShop_ProductItem_Season5_EgoGift" not in bpath:
+                continue
+            if "btn_egogift" in bpath.lower():
+                continue
+            segment = bname if "DungeonShop_ProductItem_Season5_EgoGift" in bname else ""
+            if not segment:
+                idx = bpath.find("DungeonShop_ProductItem_Season5_EgoGift")
+                end = bpath.find("/", idx)
+                segment = bpath[idx:end] if end > idx else bpath[idx:]
+            suffix = 0
+            open_p = segment.rfind("(")
+            close_p = segment.rfind(")")
+            if open_p >= 0 and close_p > open_p + 1:
+                inner = segment[open_p + 1 : close_p].strip()
+                if inner.isdigit():
+                    suffix = int(inner)
+            matched.append((suffix, bpath))
+        matched.sort(key=lambda item: (item[0], item[1]))
+        out: list[str] = []
+        seen: set[str] = set()
+        for _, path in matched:
+            if path not in seen:
+                seen.add(path)
+                out.append(path)
+        return out
+
+    def _find_live_ui_button(
+        self,
+        ui_payload: dict[str, Any] | None,
+        *needles: str,
+    ) -> dict[str, Any] | None:
+        if not isinstance(ui_payload, dict):
+            return None
+        buttons = ui_payload.get("buttons")
+        if not isinstance(buttons, list):
+            return None
+        lows = tuple(n.lower() for n in needles if n)
+        for btn in buttons:
+            if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                continue
+            bpath = str(btn.get("path", "") or "").strip()
+            if bpath and all(n in bpath.lower() for n in lows):
+                return btn
+        return None
+
+    def _click_shop_leave(self, ui_payload: dict[str, Any] | None, has_live_ui: bool) -> None:
+        leave_path = self._resolve_ui_button_path(
+            (
+                "MirrorDungeonShopUI_Season5/[Script]JudgeButton/[Button]ButtonPanel",
+                "MirrorDungeonShopUI_Season5/JudgeButton/[Button]ButtonPanel",
+                "JudgeButton/[Button]ButtonPanel",
+                "btn_leave",
+            ),
+            "MirrorDungeonShopUIController/btn_leave",
+            text_hint="Leave",
+            ui_payload=ui_payload if has_live_ui else None,
+        )
+        self.client.click_button(path=leave_path, text="Leave")
+
+    def _handle_shop(
+        self,
+        mirror: dict[str, Any],
+        team: TeamProfile,
+        floor: int,
+        cost: int,
+        *,
+        ui_payload: dict[str, Any] | None = None,
+    ) -> None:
         self._emit_status(f"MD F{floor} · SHOP")
+        buttons = ui_payload.get("buttons") if isinstance(ui_payload, dict) else None
+        has_live_ui = isinstance(buttons, list) and len(buttons) > 0
+
+        # 1. Handle open Season 5 shop sub-popups before planning a new shop action.
+        if has_live_ui:
+            assert isinstance(ui_payload, dict) and isinstance(buttons, list)
+            kw_popup_open = any(
+                isinstance(b, dict)
+                and b.get("interactable", True) is not False
+                and "MirrorDungeonKeywordRefreshPopup" in str(b.get("path", "") or "")
+                for b in buttons
+            )
+            if kw_popup_open:
+                arch_low = team.primary_archetype.strip().lower()
+                exact_kw_btn: dict[str, Any] | None = None
+                partial_kw_btn: dict[str, Any] | None = None
+                for btn in buttons:
+                    if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                        continue
+                    bpath = str(btn.get("path", "") or "")
+                    if "MirrorDungeonKeywordRefreshPopup" not in bpath or "[Button]MirrorDungeonKeywordButton" not in bpath:
+                        continue
+                    btext = str(btn.get("text", "") or "").strip().lower()
+                    if btext == arch_low:
+                        exact_kw_btn = btn
+                        break
+                    if arch_low and arch_low in btext and partial_kw_btn is None:
+                        partial_kw_btn = btn
+                chosen_kw = exact_kw_btn or partial_kw_btn
+                if chosen_kw is not None:
+                    self.logger.info("Shop", f"KeywordRefreshPopup: selecting archetype '{team.primary_archetype}'.")
+                    self.client.click_button(path=str(chosen_kw.get("path", "")), text=team.primary_archetype)
+                kw_confirm = self._find_live_ui_button(
+                    ui_payload,
+                    "MirrorDungeonKeywordRefreshPopup",
+                    "[Button]Confirm",
+                )
+                if kw_confirm is not None:
+                    self.logger.info("Shop", "KeywordRefreshPopup: clicking Refresh.")
+                    self.client.click_button(path=str(kw_confirm.get("path", "")), text="Refresh")
+                return
+
+            purchase_confirm = self._find_live_ui_button(
+                ui_payload,
+                "EgoGiftPurchasePopup",
+                "[Button]Confirm",
+            )
+            if purchase_confirm is not None:
+                self.logger.info("Shop", "EgoGiftPurchasePopup: clicking Purchase.")
+                self.client.click_button(path=str(purchase_confirm.get("path", "")), text="Purchase")
+                return
+
+            ok_popup_btn = self._find_live_ui_button(
+                ui_payload,
+                "TextOkPopup",
+                "[Button]Ok",
+            )
+            if ok_popup_btn is not None:
+                self.logger.info("Shop", "TextOkPopup: confirming shop leave.")
+                self.client.click_button(path=str(ok_popup_btn.get("path", "")), text="Confirm")
+                return
+
         shop_state = mirror.get("shop")
         if not isinstance(shop_state, dict):
             shop_state = {}
@@ -1001,6 +1240,83 @@ class MirrorDungeonRunner:
         )
         self.logger.info("Shop", f"{action.kind}: {action.reason}")
 
+        if action.kind == "buy":
+            gift_path = ""
+            slots = shop_state.get("slots")
+            eg_ordinal = 0
+            matched_ordinal = -1
+            if isinstance(slots, list):
+                for slot in slots:
+                    if not isinstance(slot, dict):
+                        continue
+                    slot_type = str(slot.get("type", "") or "").lower()
+                    if slot_type and slot_type != "eg":
+                        continue
+                    sid = _extract_int(slot, "giftId", "gift_id", "id", default=0)
+                    if sid == action.target_id:
+                        gift_path = _extract_str(slot, "buttonPath", "button_path")
+                        matched_ordinal = eg_ordinal
+                        break
+                    eg_ordinal += 1
+            if not gift_path and has_live_ui:
+                season5_btns = self._season5_ego_gift_buttons(ui_payload)
+                if 0 <= matched_ordinal < len(season5_btns):
+                    gift_path = season5_btns[matched_ordinal]
+            if not gift_path:
+                gift_path = f"MirrorDungeonShopUIController/Slot_{action.target_id}"
+            self.client.click_button(path=gift_path, text=str(action.target_id))
+            if not has_live_ui:
+                confirm_path = self._resolve_ui_button_path(
+                    ("MirrorDungeonShopUI_Season5/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "[Button]Confirm"),
+                    "MirrorDungeonShopUIController/_btnConfirm",
+                    text_hint="Confirm",
+                )
+                self.client.click_button(path=confirm_path, text="Confirm")
+            return
+
+        if action.kind == "refresh_keyword":
+            rk_path = self._resolve_ui_button_path(
+                ("MirrorDungeonShopUI_Season5/Item_RefreshKeyword", "Item_RefreshKeyword", "btn_refresh_keyword"),
+                "MirrorDungeonShopUIController/btn_refresh_keyword",
+                ui_payload=ui_payload if has_live_ui else None,
+            )
+            self.client.click_button(
+                path=rk_path,
+                text=action.keyword or team.primary_archetype,
+            )
+            return
+
+        if action.kind == "refresh_normal":
+            rn_path = self._resolve_ui_button_path(
+                ("MirrorDungeonShopUI_Season5/Item_Refresh", "Item_Refresh", "btn_refresh_normal"),
+                "MirrorDungeonShopUIController/btn_refresh_normal",
+                text_hint="Refresh",
+                ui_payload=ui_payload if has_live_ui else None,
+            )
+            self.client.click_button(path=rn_path, text="Refresh")
+            return
+
+        if action.kind in ("enhance", "fuse_recipe", "fuse_roll", "skill_replace", "sell", "heal", "revive"):
+            target_candidates: dict[str, tuple[str, ...]] = {
+                "revive": (f"Revive_{action.target_id or 0}",),
+                "heal": ("MirrorDungeonShopUI_Season5/Item_Heal", "Item_Heal", "btn_heal"),
+                "enhance": (f"Enhance_{action.target_id}",),
+                "fuse_recipe": ("MirrorDungeonShopUI_Season5/Item_EgoGiftComposite", "Item_EgoGiftComposite", "btn_fuse"),
+                "fuse_roll": ("MirrorDungeonShopUI_Season5/Item_EgoGiftComposite", "Item_EgoGiftComposite", "btn_fuse"),
+                "skill_replace": ("MirrorDungeonShopUI_Season5/Item_ChangeFormation", "Item_ChangeFormation", "SkillReplace"),
+                "sell": (f"Sell_{action.target_id}",),
+            }
+            if has_live_ui:
+                cands = target_candidates[action.kind]
+                found_live = self._resolve_ui_button_path(cands, "", ui_payload=ui_payload)
+                if not found_live:
+                    self.logger.warning(
+                        "Shop",
+                        f"Season 5 shop UI for '{action.kind}' is not wired/visible; leaving shop cleanly.",
+                    )
+                    self._click_shop_leave(ui_payload, has_live_ui=True)
+                    return
+
         if action.kind == "revive":
             self.client.click_button(
                 path=f"MirrorDungeonShopUIController/Revive_{action.target_id or 0}",
@@ -1017,6 +1333,7 @@ class MirrorDungeonRunner:
                 ("MirrorDungeonShopUI_Season5/Item_Heal", "Item_Heal", "btn_heal"),
                 "MirrorDungeonShopUIController/btn_heal",
                 text_hint="Heal",
+                ui_payload=ui_payload if has_live_ui else None,
             )
             self.client.click_button(path=heal_path, text="Heal")
             confirm_path = self._resolve_ui_button_path(
@@ -1025,33 +1342,6 @@ class MirrorDungeonRunner:
                 text_hint="Confirm",
             )
             self.client.click_button(path=confirm_path, text="Confirm")
-        elif action.kind == "buy":
-            self.client.click_button(
-                path=f"MirrorDungeonShopUIController/Slot_{action.target_id}",
-                text=str(action.target_id),
-            )
-            confirm_path = self._resolve_ui_button_path(
-                ("MirrorDungeonShopUI_Season5/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "[Button]Confirm"),
-                "MirrorDungeonShopUIController/_btnConfirm",
-                text_hint="Confirm",
-            )
-            self.client.click_button(path=confirm_path, text="Confirm")
-        elif action.kind == "refresh_keyword":
-            rk_path = self._resolve_ui_button_path(
-                ("MirrorDungeonShopUI_Season5/Item_RefreshKeyword", "Item_RefreshKeyword", "btn_refresh_keyword"),
-                "MirrorDungeonShopUIController/btn_refresh_keyword",
-            )
-            self.client.click_button(
-                path=rk_path,
-                text=action.keyword or team.primary_archetype,
-            )
-        elif action.kind == "refresh_normal":
-            rn_path = self._resolve_ui_button_path(
-                ("MirrorDungeonShopUI_Season5/Item_Refresh", "Item_Refresh", "btn_refresh_normal"),
-                "MirrorDungeonShopUIController/btn_refresh_normal",
-                text_hint="Refresh",
-            )
-            self.client.click_button(path=rn_path, text="Refresh")
         elif action.kind == "enhance":
             self.client.click_button(
                 path=f"MirrorDungeonShopUIController/Enhance_{action.target_id}",
@@ -1070,6 +1360,7 @@ class MirrorDungeonRunner:
                 ("MirrorDungeonShopUI_Season5/Item_EgoGiftComposite", "Item_EgoGiftComposite", "btn_fuse"),
                 "MirrorDungeonShopUIController/btn_fuse",
                 text_hint="Fuse",
+                ui_payload=ui_payload if has_live_ui else None,
             )
             self.client.click_button(path=fuse_path, text="Fuse")
             confirm_path = self._resolve_ui_button_path(
@@ -1082,6 +1373,7 @@ class MirrorDungeonRunner:
             sr_path = self._resolve_ui_button_path(
                 ("MirrorDungeonShopUI_Season5/Item_ChangeFormation", "Item_ChangeFormation", "SkillReplace"),
                 f"MirrorDungeonShopUIController/SkillReplace_{action.target_id or 0}",
+                ui_payload=ui_payload if has_live_ui else None,
             )
             self.client.click_button(
                 path=sr_path,
@@ -1105,12 +1397,7 @@ class MirrorDungeonRunner:
             )
             self.client.click_button(path=confirm_path, text="Confirm")
         else:
-            leave_path = self._resolve_ui_button_path(
-                ("MirrorDungeonShopUI_Season5/JudgeButton/[Button]ButtonPanel", "JudgeButton/[Button]ButtonPanel", "btn_leave"),
-                "MirrorDungeonShopUIController/btn_leave",
-                text_hint="Leave",
-            )
-            self.client.click_button(path=leave_path, text="Leave")
+            self._click_shop_leave(ui_payload, has_live_ui=has_live_ui)
 
     def _handle_event(self, mirror: dict[str, Any], floor: int) -> None:
         self._emit_status(f"MD F{floor} · EVENT")
@@ -1320,6 +1607,7 @@ class MirrorDungeonRunner:
         run_entered = False
         last_fingerprint: Any = None
         stall_count = 0
+        wait_stall_count = 0
         defensive_proc_counts: dict[int, int] = {}
         self._fatal_error_detected = False
 
@@ -1515,12 +1803,26 @@ class MirrorDungeonRunner:
                 else:
                     defensive_proc_counts.clear()
 
-                outcome = self._handle_process_event(proc, mirror, team, floor)
+                outcome = self._handle_process_event(proc, mirror, team, floor, ui_payload=ui_payload)
                 if outcome == "completed":
                     return "completed"
+                if outcome == "wait":
+                    wait_stall_count += 1
+                    if wait_stall_count >= self.stall_limit:
+                        self.logger.warning(
+                            "MD",
+                            f"Waited {wait_stall_count} polls for process {proc} popup to open; exiting cleanly.",
+                        )
+                        return "completed"
+                    if self.poll_interval_sec > 0.0:
+                        time.sleep(self.poll_interval_sec)
+                    continue
+                wait_stall_count = 0
                 if self.poll_interval_sec > 0.0:
                     time.sleep(self.poll_interval_sec)
                 continue
+
+            wait_stall_count = 0
 
             # 5. Floor-3 Early Exit check outside theme selection
             boss_cleared = bool(mirror.get("bossCleared", mirror.get("boss_cleared", False)))
@@ -1530,8 +1832,48 @@ class MirrorDungeonRunner:
                 self.client.click_button(path="MirrorDungeonClearUI/_btnExit", text="Exit")
                 return "completed"
 
+            choice_ev = mirror.get("choiceEvent")
+            choice_ev_active = isinstance(choice_ev, dict) and choice_ev.get("active") is True
+            raw_shop = mirror.get("shop")
+            shop_active = isinstance(raw_shop, dict) and raw_shop.get("active", True) is True
+
             # 6. Stall Watchdog for non-process UI states
-            fingerprint = (floor, phase, active_panel, current_node_id, tuple(remain_events))
+            if shop_active:
+                shop_refresh_count = _extract_int(raw_shop, "refreshCount", "refresh_count", default=0)
+                owned_gift_count = len(_extract_owned_gift_ids(mirror))
+                open_popups_fp: tuple[str, ...] = ()
+                if isinstance(ui_payload, dict):
+                    raw_panels = ui_payload.get("activePanels")
+                    if isinstance(raw_panels, list):
+                        open_popups_fp = tuple(
+                            str(p.get("typeName", "") or "")
+                            for p in raw_panels
+                            if isinstance(p, dict) and p.get("kind") == "UIPopup"
+                        )
+                    if not open_popups_fp and isinstance(ui_payload.get("buttons"), list):
+                        popup_tags: set[str] = set()
+                        for btn in ui_payload["buttons"]:
+                            if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                                continue
+                            bp = str(btn.get("path", "") or "")
+                            for tag in ("MirrorDungeonKeywordRefreshPopup", "EgoGiftPurchasePopup", "TextOkPopup"):
+                                if tag in bp:
+                                    popup_tags.add(tag)
+                        open_popups_fp = tuple(sorted(popup_tags))
+                fingerprint: Any = (
+                    floor,
+                    phase,
+                    active_panel,
+                    current_node_id,
+                    tuple(remain_events),
+                    cost,
+                    shop_refresh_count,
+                    owned_gift_count,
+                    open_popups_fp,
+                )
+            else:
+                fingerprint = (floor, phase, active_panel, current_node_id, tuple(remain_events))
+
             is_battle_playback = (
                 phase in ("BATTLE", "COMBAT")
                 or bool(mirror.get("inBattle", mirror.get("in_battle", False)))
@@ -1550,11 +1892,6 @@ class MirrorDungeonRunner:
                 stall_count = 0
                 last_fingerprint = None
 
-            choice_ev = mirror.get("choiceEvent")
-            choice_ev_active = isinstance(choice_ev, dict) and choice_ev.get("active") is True
-            raw_shop = mirror.get("shop")
-            shop_active = isinstance(raw_shop, dict) and raw_shop.get("active", True) is True
-
             # 7. Combat
             if is_battle_playback:
                 try:
@@ -1572,7 +1909,7 @@ class MirrorDungeonRunner:
 
             # 9. Shop / Rest Stop
             elif phase in ("SHOP", "MIRROR_SHOP", "REST_STOP") or shop_active:
-                self._handle_shop(mirror, team, floor, cost)
+                self._handle_shop(mirror, team, floor, cost, ui_payload=ui_payload)
 
             # 10. DAG Floor Map
             else:

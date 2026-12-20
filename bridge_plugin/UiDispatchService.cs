@@ -506,7 +506,9 @@ internal sealed class UiDispatchService
             try
             {
                 loginInputBlocked = UnityLookup.IsUnityAlive(loginMgr!.img_blockInput) &&
-                                    loginMgr.img_blockInput.gameObject.activeInHierarchy;
+                                    loginMgr.img_blockInput.gameObject.activeInHierarchy &&
+                                    loginMgr.img_blockInput.enabled &&
+                                    loginMgr.img_blockInput.raycastTarget;
             }
             catch
             {
