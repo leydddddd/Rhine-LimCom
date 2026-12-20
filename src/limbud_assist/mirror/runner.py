@@ -21,6 +21,7 @@ from limbud_assist.mirror.policies import (
     choose_start_buffs,
     choose_theme_pack,
     evaluate_clash_guard,
+    evaluate_md_exit_reward,
 )
 from limbud_assist.mirror.shop import plan_shop_action
 from limbud_assist.nav.graph import NavigationGraph, ResolvedLocation
@@ -435,11 +436,156 @@ class MirrorDungeonRunner:
 
         return False
 
+    def _get_available_modules(self) -> int | None:
+        if not hasattr(self.client, "get_account"):
+            return None
+        try:
+            acct = self.client.get_account()
+        except BridgeError:
+            return None
+        if not isinstance(acct, dict):
+            return None
+        enk = acct.get("enkephalin")
+        if isinstance(enk, dict):
+            for key in ("modules", "moduleCount", "module"):
+                val = enk.get(key)
+                if isinstance(val, int) and not isinstance(val, bool):
+                    return val
+        for key in ("modules", "moduleCount"):
+            val = acct.get(key)
+            if isinstance(val, int) and not isinstance(val, bool):
+                return val
+        return None
+
+    def _resolve_exact_button_path(
+        self,
+        candidates: tuple[str, ...],
+        fallback_path: str,
+        *,
+        ui_payload: dict[str, Any] | None = None,
+    ) -> str:
+        ui = ui_payload
+        if ui is None:
+            if not hasattr(self.client, "get_ui"):
+                return fallback_path
+            try:
+                ui = self.client.get_ui()
+            except BridgeError:
+                return fallback_path
+        if not isinstance(ui, dict):
+            return fallback_path
+        buttons = ui.get("buttons")
+        if not isinstance(buttons, list) or not buttons:
+            return fallback_path
+        for cand in candidates:
+            cand_low = cand.lower()
+            for btn in buttons:
+                if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                    continue
+                bpath = str(btn.get("path", "") or "").strip()
+                bname = str(btn.get("name", "") or "").strip()
+                if not bpath:
+                    continue
+                bp_low = bpath.lower()
+                if bp_low == cand_low or bp_low.endswith("/" + cand_low) or bname.lower() == cand_low:
+                    return bpath
+        return fallback_path
+
+    def _handle_reward_popup(self, mirror: dict[str, Any], ui_payload: dict[str, Any] | None = None) -> str:
+        """Handle MirrorDungeonRewardPopup_Season4 using evaluate_md_exit_reward."""
+        self._emit_status("MD EXIT REWARD")
+        if self.cfg.mirror.save_without_claiming:
+            self.logger.info("MD", "save_without_claiming enabled; clicking To List on reward popup.")
+            to_list_path = self._resolve_exact_button_path(
+                ("[Button]Cancel (1)",),
+                "MirrorDungeonRewardPopup_Season4/[Button]Cancel (1)",
+                ui_payload=ui_payload,
+            )
+            self.client.click_button(path=to_list_path, text="To List")
+            return "completed"
+
+        available_modules = self._get_available_modules()
+        decision = evaluate_md_exit_reward(
+            mirror,
+            min_claim_floor=3,
+            allow_claim=bool(self.cfg.mirror.claim_rewards_after_run),
+            available_modules=available_modules,
+        )
+        self.logger.info("MD", decision.reason)
+
+        if decision.action == "to_list":
+            to_list_path = self._resolve_exact_button_path(
+                ("[Button]Cancel (1)",),
+                "MirrorDungeonRewardPopup_Season4/[Button]Cancel (1)",
+                ui_payload=ui_payload,
+            )
+            self.client.click_button(path=to_list_path, text="To List")
+            return "completed"
+
+        if decision.action == "give_up":
+            cancel_path = self._resolve_exact_button_path(
+                ("[Button]Cancel",),
+                "MirrorDungeonRewardPopup_Season4/[Button]Cancel",
+                ui_payload=ui_payload,
+            )
+            self.client.click_button(path=cancel_path, text="Give Up Rewards")
+            confirm_path = self._resolve_exact_button_path(
+                ("TextOkPopup/[Button]Ok", "[Button]Ok"),
+                "TextOkPopup/[Button]Ok",
+            )
+            self.client.click_button(path=confirm_path, text="Confirm")
+            return "completed"
+
+        # decision.action == "claim"
+        claim_path = self._resolve_exact_button_path(
+            ("[Button]Confirm",),
+            "MirrorDungeonRewardPopup_Season4/[Button]Confirm",
+            ui_payload=ui_payload,
+        )
+        self.client.click_button(path=claim_path, text="Claim")
+
+        for _ in range(3):
+            if not hasattr(self.client, "get_ui"):
+                break
+            try:
+                followup_ui = self.client.get_ui()
+            except BridgeError:
+                break
+            if not isinstance(followup_ui, dict):
+                break
+            match = resolve_ui_graph(followup_ui, mirror, graph=self._get_navigator().graph)
+            if match.node == "ConfirmPopup":
+                ok_path = self._resolve_exact_button_path(
+                    ("TextOkPopup/[Button]Ok", "[Button]Ok"),
+                    "TextOkPopup/[Button]Ok",
+                    ui_payload=followup_ui,
+                )
+                self.client.click_button(path=ok_path, text="Confirm")
+            elif match.node == "MD_RewardItemListPopup":
+                ok_path = self._resolve_exact_button_path(
+                    ("ElementListUIPopup/[Button]Confirm", "[Button]Confirm", "[Button]Ok"),
+                    "ElementListUIPopup/[Button]Confirm",
+                    ui_payload=followup_ui,
+                )
+                self.client.click_button(path=ok_path, text="Confirm")
+            elif match.node == "MD_BattlePassExpPopup":
+                ok_path = self._resolve_exact_button_path(
+                    ("BattlePassLevelExpPopup/[Button]Confirm", "[Button]Confirm", "[Button]Ok"),
+                    "BattlePassLevelExpPopup/[Button]Confirm",
+                    ui_payload=followup_ui,
+                )
+                self.client.click_button(path=ok_path, text="Confirm")
+            else:
+                break
+
+        return "completed"
+
     def _ensure_at_entrance(self, mirror: dict[str, Any]) -> str:
         """Use ScreenNavigator to reach MirrorDungeonEntrance when outside an active run.
 
         Returns 'ready' when already at entrance, unknown, or inside an active-run barrier;
-        'stepped' or 'wait' when a navigation action or wait occurred.
+        'stepped' or 'wait' when a navigation action or wait occurred;
+        'completed' when a reward popup was handled.
         """
         if not hasattr(self.client, "get_ui"):
             return "ready"
@@ -448,6 +594,8 @@ class MirrorDungeonRunner:
             return "ready"
         nav = self._get_navigator()
         match = resolve_ui_graph(ui_payload, mirror, graph=nav.graph)
+        if match.node == "MD_RewardPopup":
+            return self._handle_reward_popup(mirror, ui_payload=ui_payload)
         if match.node == "MD_ReEntryPopup":
             reentry_path = self._resolve_ui_button_path(
                 ("[Script]ReEntryPanel/[Button]ConfirmReEnter", "[Button]ConfirmReEnter"),
@@ -1140,6 +1288,12 @@ class MirrorDungeonRunner:
                 self.client.click_button(path="MirrorDungeonDefeatPopup/_btnConfirm", text="Confirm")
                 return "completed"
 
+            # 1b. Live MirrorDungeonRewardPopup (Season4/Season7)
+            reward_popup = mirror.get("rewardPopup")
+            if isinstance(reward_popup, dict) and reward_popup.get("active") is True:
+                self.logger.info("MD", f"Run #{run_idx + 1} rewardPopup active; evaluating exit reward policy.")
+                return self._handle_reward_popup(mirror)
+
             # 2. Clear / Exit
             if is_cleared or phase in ("CLEAR", "EXIT", "MIRROR_CLEAR") or active_panel == "MirrorDungeonClearUI":
                 self._emit_status("MD COMPLETE")
@@ -1170,6 +1324,8 @@ class MirrorDungeonRunner:
                         probe_match = resolve_ui_graph(
                             probe_ui, mirror, graph=self._get_navigator().graph
                         )
+                        if probe_match.node == "MD_RewardPopup":
+                            return self._handle_reward_popup(mirror, ui_payload=probe_ui)
                         if probe_match.node not in (
                             "MD_StartBuff",
                             "MD_StartGift",
@@ -1191,6 +1347,8 @@ class MirrorDungeonRunner:
                         nav_state = self._ensure_at_entrance(mirror)
                     except BridgeBusyError:
                         nav_state = "wait"
+                    if nav_state == "completed":
+                        return "completed"
                     if nav_state != "ready":
                         if self.poll_interval_sec > 0.0:
                             time.sleep(self.poll_interval_sec)

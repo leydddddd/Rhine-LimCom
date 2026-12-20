@@ -12,6 +12,7 @@ from limbud_assist.mirror.policies import (
     choose_start_buffs,
     choose_theme_pack,
     evaluate_clash_guard,
+    evaluate_md_exit_reward,
 )
 
 
@@ -231,3 +232,113 @@ def test_evaluate_clash_guard_modes():
     defend = evaluate_clash_guard(battle, "defend_hopeless")
     assert defend["action"] == "defend"
     assert defend["sinner_ids"] == [3, 5]
+
+
+def test_evaluate_md_exit_reward_thresholds() -> None:
+    # Floor 1 -> give_up
+    d1 = evaluate_md_exit_reward(
+        {
+            "currentFloor": 1,
+            "rewardPopup": {
+                "active": True,
+                "clearedFloor": 1,
+                "moduleConsumption": 5,
+                "battlePassExp": 30,
+                "isConfirmable": True,
+            },
+        },
+        min_claim_floor=3,
+        allow_claim=True,
+        available_modules=50,
+    )
+    assert d1.action == "give_up"
+    assert d1.cleared_floor == 1
+
+    # Floor 3 with enough modules -> claim
+    d2 = evaluate_md_exit_reward(
+        {
+            "rewardPopup": {
+                "active": True,
+                "clearedFloor": 3,
+                "moduleConsumption": 5,
+                "battlePassExp": 30,
+                "isConfirmable": True,
+            },
+        },
+        min_claim_floor=3,
+        allow_claim=True,
+        available_modules=10,
+    )
+    assert d2.action == "claim"
+    assert d2.bp_per_module == 6.0
+
+    # Floor 3 without enough modules -> to_list (don't forfeit!)
+    d3 = evaluate_md_exit_reward(
+        {
+            "rewardPopup": {
+                "active": True,
+                "clearedFloor": 3,
+                "moduleConsumption": 5,
+                "battlePassExp": 30,
+                "isConfirmable": True,
+            },
+        },
+        min_claim_floor=3,
+        allow_claim=True,
+        available_modules=3,
+    )
+    assert d3.action == "to_list"
+
+    # allow_claim=False -> give_up even on Floor 5
+    d4 = evaluate_md_exit_reward(
+        {
+            "rewardPopup": {
+                "active": True,
+                "clearedFloor": 5,
+                "moduleConsumption": 5,
+                "battlePassExp": 30,
+                "isConfirmable": True,
+            },
+        },
+        min_claim_floor=3,
+        allow_claim=False,
+        available_modules=50,
+    )
+    assert d4.action == "give_up"
+
+    # Not confirmable -> give_up
+    d5 = evaluate_md_exit_reward(
+        {
+            "rewardPopup": {
+                "active": True,
+                "clearedFloor": 4,
+                "moduleConsumption": 5,
+                "battlePassExp": 30,
+                "isConfirmable": False,
+            },
+        },
+        min_claim_floor=3,
+        allow_claim=True,
+        available_modules=50,
+    )
+    assert d5.action == "give_up"
+
+    # Fallback to top-level currentFloor when rewardPopup.clearedFloor is 0
+    d6 = evaluate_md_exit_reward(
+        {
+            "currentFloor": 3,
+            "rewardPopup": {
+                "active": True,
+                "clearedFloor": 0,
+                "moduleConsumption": 5,
+                "battlePassExp": 25,
+                "isConfirmable": True,
+            },
+        },
+        min_claim_floor=3,
+        allow_claim=True,
+        available_modules=5,
+    )
+    assert d6.action == "claim"
+    assert d6.cleared_floor == 3
+    assert d6.bp_per_module == 5.0

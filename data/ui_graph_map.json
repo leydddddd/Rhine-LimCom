@@ -365,6 +365,85 @@
       ],
       "phase_types": []
     },
+    "MD_RewardPopup": {
+      "kind": "popup",
+      "description": "Mirror Dungeon exit reward claim / give-up / to-list popup.",
+      "signature_paths": [
+        "MirrorDungeonRewardPopup_Season4",
+        "MirrorDungeonRewardPopup_Season7_MD7"
+      ],
+      "panel_types": [],
+      "popup_types": [
+        "MIRRORDUNGEONREWARDPOPUP_SEASON4",
+        "MIRRORDUNGEONREWARDPOPUP_SEASON7_MD7",
+        "MIRROR_DUNGEON_REWARD"
+      ],
+      "phase_types": []
+    },
+    "MD_RewardItemListPopup": {
+      "kind": "popup",
+      "description": "Mirror Dungeon reward item list summary popup.",
+      "signature_paths": [
+        "ElementListUIPopup"
+      ],
+      "panel_types": [],
+      "popup_types": [
+        "ELEMENTLISTUIPOPUP",
+        "ELEMENT_LIST"
+      ],
+      "phase_types": []
+    },
+    "MD_BattlePassExpPopup": {
+      "kind": "popup",
+      "description": "Mirror Dungeon Battle Pass EXP gain popup.",
+      "signature_paths": [
+        "BattlePassLevelExpPopup"
+      ],
+      "panel_types": [],
+      "popup_types": [
+        "BATTLEPASSLEVELEXPPOPUP",
+        "BATTLE_PASS_LEVEL_EXP"
+      ],
+      "phase_types": []
+    },
+    "MD_EntryPopup": {
+      "kind": "popup",
+      "description": "Mirror Dungeon new run entry confirmation popup.",
+      "signature_paths": [
+        "[Rect]CheckPopup/PanelGroup/PopupBase/Container/[Script]EntryPanel/[Button]Ok",
+        "[Script]EntryPanel",
+        "MirrorDungeonAskPopup"
+      ],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "MD_RestBuffPurchasePopup": {
+      "kind": "popup",
+      "description": "Mirror Dungeon Starlight start buff purchase confirmation modal.",
+      "signature_paths": [
+        "[Script]RestBuffPurchaseModalUI"
+      ],
+      "panel_types": [],
+      "popup_types": [
+        "RESTBUFFPURCHASEMODALUI"
+      ],
+      "phase_types": []
+    },
+    "MD_ExitPopup": {
+      "kind": "popup",
+      "description": "Mirror Dungeon in-run exit / suspend / give-up confirmation popup.",
+      "signature_paths": [
+        "MirrorDungeonExitPopup",
+        "[Popup]StoryDungeonExit"
+      ],
+      "panel_types": [],
+      "popup_types": [
+        "MIRRORDUNGEONEXITPOPUP",
+        "STORY_DUNGEON_EXIT"
+      ],
+      "phase_types": []
+    },
     "Combat": {
       "kind": "barrier",
       "description": "Active battle scene barrier.",
@@ -863,6 +942,87 @@
       "button_text": "",
       "cost": 1.0,
       "description": "Dismiss EGO Gift info popup."
+    },
+    {
+      "src": "MD_RewardPopup",
+      "dst": "ConfirmPopup",
+      "kind": "unwind",
+      "button_path": "[Button]Cancel",
+      "button_text": "Give Up Rewards",
+      "cost": 1.0,
+      "description": "Give up Mirror Dungeon exit rewards (opens confirmation popup)."
+    },
+    {
+      "src": "MD_RewardPopup",
+      "dst": "MirrorDungeonEntrance",
+      "kind": "unwind",
+      "button_path": "[Button]Cancel (1)",
+      "button_text": "To List",
+      "cost": 2.0,
+      "description": "Return to Mirror Dungeon entrance without claiming or forfeiting rewards."
+    },
+    {
+      "src": "MD_RewardItemListPopup",
+      "dst": "MirrorDungeonEntrance",
+      "kind": "unwind",
+      "button_path": "[Button]Confirm",
+      "button_text": "Confirm",
+      "cost": 1.0,
+      "description": "Dismiss Mirror Dungeon reward item list popup."
+    },
+    {
+      "src": "MD_BattlePassExpPopup",
+      "dst": "MirrorDungeonEntrance",
+      "kind": "unwind",
+      "button_path": "[Button]Confirm",
+      "button_text": "Confirm",
+      "cost": 1.0,
+      "description": "Dismiss Mirror Dungeon Battle Pass EXP gain popup."
+    },
+    {
+      "src": "MD_EntryPopup",
+      "dst": "MirrorDungeonEntrance",
+      "kind": "unwind",
+      "button_path": "[Script]EntryPanel/[Button]Cancel",
+      "button_text": "Cancel",
+      "cost": 1.0,
+      "description": "Cancel Mirror Dungeon new run entry popup."
+    },
+    {
+      "src": "MD_EntryPopup",
+      "dst": "MD_Formation",
+      "kind": "enter",
+      "button_path": "[Script]EntryPanel/[Button]Ok",
+      "button_text": "Enter",
+      "cost": 1.0,
+      "description": "Confirm Mirror Dungeon new run entry popup."
+    },
+    {
+      "src": "MD_RestBuffPurchasePopup",
+      "dst": "MD_StartBuff",
+      "kind": "unwind",
+      "button_path": "[Button]Cancel",
+      "button_text": "Cancel",
+      "cost": 1.0,
+      "description": "Cancel Starlight start buff purchase modal."
+    },
+    {
+      "src": "MD_RestBuffPurchasePopup",
+      "dst": "MD_StartGift",
+      "kind": "run_step",
+      "button_path": "[Button]Confirm",
+      "button_text": "Confirm",
+      "cost": 1.0,
+      "description": "Confirm Starlight start buff purchase modal."
+    },
+    {
+      "src": "MD_ExitPopup",
+      "dst": "MD_Map",
+      "kind": "unwind",
+      "button_path": "[Button]Cancel",
+      "button_text": "Cancel",
+      "cost": 1.0,
+      "description": "Cancel Mirror Dungeon exit popup and return to map."
     },
     {
       "src": "MirrorDungeonEntrance",

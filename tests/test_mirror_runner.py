@@ -709,3 +709,226 @@ def test_live_v2_overlays_coords_coin_event_narration_and_shop_paths() -> None:
     p_clicks = [c for c in client.clicks if c["path"] == "/Choice/P1"]
     assert p_clicks == [{"path": "/Choice/P1", "text": "Sinner_4", "target_x": 400, "target_y": 150}]
     assert "ChoiceEventController/JudgeButton/[Button]ButtonPanel" in clicked_paths
+
+
+def test_runner_handles_reward_popup_give_up_and_confirm() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            claim_rewards_after_run=False,
+            save_without_claiming=False,
+            auto_claim_achievements=False,
+            teams=[TeamProfile(name="Burn", formation_id=1, primary_archetype="Burn")],
+        )
+    )
+
+    class RewardPopupClient:
+        def __init__(self) -> None:
+            self.clicks: list[tuple[str, str]] = []
+            self._ui_seq: list[dict[str, Any]] = [
+                {
+                    "scene": "MainUIScene",
+                    "activePanels": [
+                        {
+                            "kind": "UIPopup",
+                            "typeName": "MirrorDungeonRewardPopup_Season4",
+                            "popupType": "NONE",
+                            "isOpened": True,
+                        }
+                    ],
+                    "buttons": [
+                        {
+                            "path": "/Canvas/RewardPopup/[Button]Cancel (1)",
+                            "name": "[Button]Cancel (1)",
+                            "text": "To List",
+                            "interactable": True,
+                        },
+                        {
+                            "path": "/Canvas/RewardPopup/[Button]Cancel",
+                            "name": "[Button]Cancel",
+                            "text": "Give Up Rewards",
+                            "interactable": True,
+                        },
+                    ],
+                },
+                {
+                    "scene": "MainUIScene",
+                    "activePanels": [
+                        {"kind": "UIPopup", "typeName": "TextOkPopup", "popupType": "TEXT_OK", "isOpened": True}
+                    ],
+                    "buttons": [
+                        {
+                            "path": "/Canvas/TextOkPopup/[Button]Ok",
+                            "name": "[Button]Ok",
+                            "text": "Confirm",
+                            "interactable": True,
+                        }
+                    ],
+                },
+            ]
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_account(self) -> dict[str, Any]:
+            return {"enkephalin": {"modules": 20}}
+
+        def get_ui(self) -> dict[str, Any]:
+            if len(self._ui_seq) > 1:
+                return dict(self._ui_seq.pop(0))
+            return dict(self._ui_seq[0])
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            return {
+                "available": True,
+                "isRunning": False,
+                "isEndDungeon": True,
+                "dungeonId": 0,
+                "currentFloor": 2,
+                "rewardPopup": {
+                    "active": True,
+                    "clearedFloor": 2,
+                    "moduleConsumption": 5,
+                    "battlePassExp": 20,
+                    "isConfirmable": True,
+                },
+            }
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    client = RewardPopupClient()
+    code = MirrorDungeonRunner(cfg, client, db, AssistLogger(), poll_interval_sec=0.0).run()
+    assert code == 0
+    assert client.clicks == [
+        ("/Canvas/RewardPopup/[Button]Cancel", "Give Up Rewards"),
+        ("/Canvas/TextOkPopup/[Button]Ok", "Confirm"),
+    ]
+
+
+def test_runner_handles_reward_popup_to_list_and_claim() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            claim_rewards_after_run=True,
+            save_without_claiming=False,
+            auto_claim_achievements=False,
+            teams=[TeamProfile(name="Burn", formation_id=1, primary_archetype="Burn")],
+        )
+    )
+
+    class RewardClaimClient:
+        def __init__(self, modules: int) -> None:
+            self.modules = modules
+            self.clicks: list[tuple[str, str]] = []
+            self._ui_seq: list[dict[str, Any]] = [
+                {
+                    "scene": "MainUIScene",
+                    "buttons": [
+                        {
+                            "path": "/Canvas/RewardPopup/[Button]Confirm",
+                            "name": "[Button]Confirm",
+                            "text": "Claim",
+                            "interactable": True,
+                        },
+                        {
+                            "path": "/Canvas/RewardPopup/[Button]Cancel (1)",
+                            "name": "[Button]Cancel (1)",
+                            "text": "To List",
+                            "interactable": True,
+                        },
+                    ],
+                },
+                {
+                    "scene": "MainUIScene",
+                    "activePanels": [
+                        {"kind": "UIPopup", "typeName": "ElementListUIPopup", "popupType": "NONE", "isOpened": True}
+                    ],
+                    "buttons": [
+                        {
+                            "path": "/Canvas/ElementListUIPopup/[Button]Confirm",
+                            "name": "[Button]Confirm",
+                            "text": "Confirm",
+                            "interactable": True,
+                        }
+                    ],
+                },
+                {
+                    "scene": "MainUIScene",
+                    "activePanels": [
+                        {
+                            "kind": "UIPopup",
+                            "typeName": "BattlePassLevelExpPopup",
+                            "popupType": "NONE",
+                            "isOpened": True,
+                        }
+                    ],
+                    "buttons": [
+                        {
+                            "path": "/Canvas/BattlePassLevelExpPopup/[Button]Confirm",
+                            "name": "[Button]Confirm",
+                            "text": "Confirm",
+                            "interactable": True,
+                        }
+                    ],
+                },
+                {"scene": "MainUIScene", "activePanels": [], "buttons": []},
+            ]
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_account(self) -> dict[str, Any]:
+            return {"enkephalin": {"modules": self.modules}}
+
+        def get_ui(self) -> dict[str, Any]:
+            if len(self._ui_seq) > 1:
+                return dict(self._ui_seq.pop(0))
+            return dict(self._ui_seq[0])
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            return {
+                "available": True,
+                "isRunning": False,
+                "currentFloor": 3,
+                "rewardPopup": {
+                    "active": True,
+                    "clearedFloor": 3,
+                    "moduleConsumption": 5,
+                    "battlePassExp": 30,
+                    "isConfirmable": True,
+                },
+            }
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    # Insufficient modules -> To List
+    low_mod_client = RewardClaimClient(modules=2)
+    assert MirrorDungeonRunner(cfg, low_mod_client, db, AssistLogger(), poll_interval_sec=0.0).run() == 0
+    assert low_mod_client.clicks == [("/Canvas/RewardPopup/[Button]Cancel (1)", "To List")]
+
+    # Sufficient modules -> Claim + dismiss ElementListUIPopup & BattlePassLevelExpPopup
+    claim_client = RewardClaimClient(modules=10)
+    assert MirrorDungeonRunner(cfg, claim_client, db, AssistLogger(), poll_interval_sec=0.0).run() == 0
+    assert claim_client.clicks == [
+        ("/Canvas/RewardPopup/[Button]Confirm", "Claim"),
+        ("/Canvas/ElementListUIPopup/[Button]Confirm", "Confirm"),
+        ("/Canvas/BattlePassLevelExpPopup/[Button]Confirm", "Confirm"),
+    ]

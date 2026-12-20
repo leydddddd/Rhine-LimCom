@@ -614,3 +614,189 @@ def test_suspended_md_run_on_main_ui_does_not_block_and_network_error_unwinds() 
         target_x=960,
         target_y=400,
     )
+
+
+def test_live_v3_loading_scene_and_md_popups() -> None:
+    graph = NavigationGraph.load_default()
+
+    # 1. LoadingScene resolves to Loading with in_transition=True -> ScreenNavigator returns WAIT
+    loading_match = resolve_ui_graph(
+        {
+            "scene": "LoadingScene",
+            "activePanels": [{"kind": "UIPanel", "typeName": "MainLobbyUIPanel", "isOpened": True}],
+        },
+        graph=graph,
+    )
+    assert loading_match.node == "Loading"
+    assert loading_match.in_transition is True
+    assert loading_match.source == "scene"
+
+    client = MagicMock()
+    client.get_ui.return_value = {"scene": "LoadingScene"}
+    client.get_mirror_state.return_value = {"available": False}
+    nav = ScreenNavigator(graph, client)
+    step = nav.step_toward("MirrorDungeonEntrance")
+    assert step.status == NavStatus.WAIT
+    assert step.current_node == "Loading"
+
+    # 2. MD_RewardPopup (MirrorDungeonRewardPopup_Season4 with popupType: "NONE") beats MirrorDungeonEntrance
+    reward_match = resolve_ui_graph(
+        {
+            "scene": "MainUIScene",
+            "activePanels": [
+                {
+                    "kind": "UIPanel",
+                    "typeName": "MirrorDungeonEntranceScrollUIPanel",
+                    "panelType": "MIRROR_DUNGEON",
+                    "isOpened": True,
+                },
+                {
+                    "kind": "UIPopup",
+                    "typeName": "MirrorDungeonRewardPopup_Season4",
+                    "popupType": "NONE",
+                    "isOpened": True,
+                },
+            ],
+            "buttons": [
+                {"path": "/Canvas/Reward/[Button]Cancel", "name": "[Button]Cancel", "text": "Give Up Rewards"},
+                {"path": "/Canvas/Reward/[Button]Cancel (1)", "name": "[Button]Cancel (1)", "text": "To List"},
+            ],
+        },
+        graph=graph,
+    )
+    assert reward_match.node == "MD_RewardPopup"
+    assert reward_match.source == "popup"
+    assert "ConfirmPopup" in reward_match.bound_buttons
+    assert reward_match.bound_buttons["ConfirmPopup"]["path"] == "/Canvas/Reward/[Button]Cancel"
+    assert "MirrorDungeonEntrance" in reward_match.bound_buttons
+    assert reward_match.bound_buttons["MirrorDungeonEntrance"]["path"] == "/Canvas/Reward/[Button]Cancel (1)"
+
+    # Also matches via mirror_payload rewardPopup.active even if activePanels missed it
+    rp_mirror_match = resolve_ui_graph(
+        {"scene": "MainUIScene", "nav": {"openPanels": ["MIRROR_DUNGEON"]}},
+        mirror_payload={"available": True, "isRunning": False, "rewardPopup": {"active": True}},
+        graph=graph,
+    )
+    assert rp_mirror_match.node == "MD_RewardPopup"
+
+    # 3. MD_EntryPopup ([Script]EntryPanel) vs MD_ReEntryPopup ([Script]ReEntryPanel)
+    entry_match = resolve_ui_graph(
+        {
+            "scene": "MainUIScene",
+            "activePanels": [
+                {"kind": "UIPopup", "typeName": "MirrorDungeonAskPopup", "popupType": "NONE", "isOpened": True},
+            ],
+            "buttons": [
+                {
+                    "path": "/Canvas/[Rect]CheckPopup/PanelGroup/PopupBase/Container/[Script]EntryPanel/[Button]Ok",
+                    "name": "[Button]Ok",
+                    "text": "Enter",
+                    "interactable": True,
+                },
+                {
+                    "path": "/Canvas/[Rect]CheckPopup/PanelGroup/PopupBase/Container/[Script]EntryPanel/[Button]Cancel",
+                    "name": "[Button]Cancel",
+                    "text": "Cancel",
+                    "interactable": True,
+                },
+            ],
+        },
+        graph=graph,
+    )
+    assert entry_match.node == "MD_EntryPopup"
+    assert "MirrorDungeonEntrance" in entry_match.bound_buttons
+    assert "MD_Formation" in entry_match.bound_buttons
+
+    reentry_match = resolve_ui_graph(
+        {
+            "scene": "MainUIScene",
+            "activePanels": [
+                {"kind": "UIPopup", "typeName": "MirrorDungeonAskPopup", "popupType": "NONE", "isOpened": True},
+            ],
+            "buttons": [
+                {
+                    "path": "/Canvas/[Rect]CheckPopup/PanelGroup/PopupBase/Container/[Script]ReEntryPanel/[Button]ConfirmReEnter",
+                    "name": "[Button]ConfirmReEnter",
+                    "text": "Resume",
+                    "interactable": True,
+                },
+            ],
+        },
+        graph=graph,
+    )
+    assert reentry_match.node == "MD_ReEntryPopup"
+
+    # 4. MD_RestBuffPurchasePopup & MD_ExitPopup & follow-up reward popups
+    rest_buff_match = resolve_ui_graph(
+        {
+            "scene": "MainUIScene",
+            "activePanels": [
+                {"kind": "UIPopup", "typeName": "RestBuffPurchaseModalUI", "popupType": "NONE", "isOpened": True},
+            ],
+        },
+        graph=graph,
+    )
+    assert rest_buff_match.node == "MD_RestBuffPurchasePopup"
+
+    exit_match = resolve_ui_graph(
+        {
+            "scene": "MirrorDungeonScene",
+            "activePanels": [
+                {"kind": "UIPopup", "typeName": "MirrorDungeonExitPopup", "popupType": "NONE", "isOpened": True},
+            ],
+        },
+        graph=graph,
+    )
+    assert exit_match.node == "MD_ExitPopup"
+
+    item_list_match = resolve_ui_graph(
+        {
+            "scene": "MainUIScene",
+            "activePanels": [
+                {"kind": "UIPopup", "typeName": "ElementListUIPopup", "popupType": "NONE", "isOpened": True},
+            ],
+        },
+        graph=graph,
+    )
+    assert item_list_match.node == "MD_RewardItemListPopup"
+
+    bp_popup_match = resolve_ui_graph(
+        {
+            "scene": "MainUIScene",
+            "activePanels": [
+                {"kind": "UIPopup", "typeName": "BattlePassLevelExpPopup", "popupType": "NONE", "isOpened": True},
+            ],
+        },
+        graph=graph,
+    )
+    assert bp_popup_match.node == "MD_BattlePassExpPopup"
+
+    # 5. Path-segment boundary matching prevents prefix collision
+    cat_match = resolve_ui_graph(
+        {
+            "scene": "MainUIScene",
+            "buttons": [
+                {
+                    "path": "/Root/EgoGiftDescription_SelectCategoryPanel (1)/[Button]Confirm",
+                    "name": "[Button]Confirm",
+                    "text": "Confirm",
+                    "interactable": True,
+                },
+                {
+                    "path": "/Root/EgoGiftDescription_SelectCategoryPanel/[Button]Confirm",
+                    "name": "[Button]Confirm",
+                    "text": "Confirm",
+                    "interactable": True,
+                },
+            ],
+        },
+        graph=graph,
+    )
+    from limbud_assist.nav.ui_graph import _score_button_for_edge
+
+    edge = NavEdge("A", "B", button_path="EgoGiftDescription_SelectCategoryPanel")
+    exact_seg = {"path": "/Root/EgoGiftDescription_SelectCategoryPanel/[Button]Confirm", "name": "[Button]Confirm"}
+    colliding = {"path": "/Root/EgoGiftDescription_SelectCategoryPanel (1)/[Button]Confirm", "name": "[Button]Confirm"}
+    assert _score_button_for_edge(exact_seg, edge) == 850
+    assert _score_button_for_edge(colliding, edge) == 500
+    assert cat_match is not None

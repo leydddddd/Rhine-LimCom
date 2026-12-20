@@ -30,6 +30,16 @@ _POPUP_TYPE_TO_NODE: dict[str, str] = {
     "CONFIRM": "ConfirmPopup",
     "EGO_GIFT_INFO": "MD_EgoGiftInfoPopup",
     "EGOGIFTINFOPOPUP": "MD_EgoGiftInfoPopup",
+    "MIRRORDUNGEONREWARDPOPUP_SEASON4": "MD_RewardPopup",
+    "MIRRORDUNGEONREWARDPOPUP_SEASON7_MD7": "MD_RewardPopup",
+    "MIRROR_DUNGEON_REWARD": "MD_RewardPopup",
+    "ELEMENTLISTUIPOPUP": "MD_RewardItemListPopup",
+    "ELEMENT_LIST": "MD_RewardItemListPopup",
+    "BATTLEPASSLEVELEXPPOPUP": "MD_BattlePassExpPopup",
+    "BATTLE_PASS_LEVEL_EXP": "MD_BattlePassExpPopup",
+    "RESTBUFFPURCHASEMODALUI": "MD_RestBuffPurchasePopup",
+    "MIRRORDUNGEONEXITPOPUP": "MD_ExitPopup",
+    "STORY_DUNGEON_EXIT": "MD_ExitPopup",
 }
 
 _PANEL_TYPE_TO_NODE: dict[str, str] = {
@@ -286,7 +296,25 @@ def _detect_network_error_popup(ui_payload: dict[str, Any]) -> bool:
     return False
 
 
+def _has_active_panel_match(ui_payload: dict[str, Any], *needles: str) -> bool:
+    raw_panels = ui_payload.get("activePanels", ())
+    if not isinstance(raw_panels, list):
+        return False
+    lows = tuple(n.lower() for n in needles if n)
+    for panel in raw_panels:
+        if not isinstance(panel, dict) or panel.get("isOpened", True) is False:
+            continue
+        type_name = str(panel.get("typeName", "") or "").strip().lower()
+        path = str(panel.get("path", "") or "").strip().lower()
+        popup_type = str(panel.get("popupType", "") or "").strip().lower()
+        if any(n in type_name or n in path or n in popup_type for n in lows):
+            return True
+    return False
+
+
 def _detect_reentry_popup(ui_payload: dict[str, Any]) -> bool:
+    if _has_active_panel_match(ui_payload, "[script]reentrypanel"):
+        return True
     raw_buttons = ui_payload.get("buttons", ())
     if isinstance(raw_buttons, list):
         for btn in raw_buttons:
@@ -296,6 +324,54 @@ def _detect_reentry_popup(ui_payload: dict[str, Any]) -> bool:
             if "[script]reentrypanel" in path and "[button]confirmreenter" in path:
                 return True
     return False
+
+
+def _detect_entry_popup(ui_payload: dict[str, Any]) -> bool:
+    if _detect_reentry_popup(ui_payload):
+        return False
+    if _has_active_panel_match(ui_payload, "[script]entrypanel"):
+        return True
+    raw_buttons = ui_payload.get("buttons", ())
+    if isinstance(raw_buttons, list):
+        for btn in raw_buttons:
+            if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                continue
+            path = str(btn.get("path", "") or "").strip().lower()
+            if "[script]entrypanel" in path:
+                return True
+    return False
+
+
+def _detect_reward_popup(ui_payload: dict[str, Any], mirror_payload: dict[str, Any] | None = None) -> bool:
+    if isinstance(mirror_payload, dict) and mirror_payload.get("available", True) is not False:
+        rp = mirror_payload.get("rewardPopup")
+        if isinstance(rp, dict) and rp.get("active") is True:
+            return True
+    return _has_active_panel_match(
+        ui_payload,
+        "mirrordungeonrewardpopup_season4",
+        "mirrordungeonrewardpopup_season7_md7",
+    )
+
+
+def _detect_reward_item_list_popup(ui_payload: dict[str, Any]) -> bool:
+    return _has_active_panel_match(ui_payload, "elementlistuipopup")
+
+
+def _detect_battle_pass_exp_popup(ui_payload: dict[str, Any]) -> bool:
+    return _has_active_panel_match(ui_payload, "battlepasslevelexppopup")
+
+
+def _detect_rest_buff_purchase_popup(ui_payload: dict[str, Any]) -> bool:
+    if _has_active_panel_match(ui_payload, "restbuffpurchasemodalui"):
+        return True
+    return _has_button_path(ui_payload, "[script]restbuffpurchasemodalui")
+
+
+def _detect_exit_popup(ui_payload: dict[str, Any]) -> bool:
+    if _has_active_panel_match(ui_payload, "mirrordungeonexitpopup", "[popup]storydungeonexit"):
+        return True
+    return _has_button_path(ui_payload, "[popup]storydungeonexit")
 
 
 def _detect_ego_gift_info_popup(ui_payload: dict[str, Any]) -> bool:
@@ -428,7 +504,9 @@ def _score_button_for_edge(btn: dict[str, Any], edge: NavEdge) -> int:
         if p_low == tp_low:
             score += 1000
         elif p_low.endswith("/" + tp_low) or n_low == tp_low:
-            score += 800
+            score += 900
+        elif f"/{tp_low}/" in p_low:
+            score += 850
         elif tp_low in p_low:
             score += 500
     if target_text and text:
@@ -516,6 +594,18 @@ def resolve_ui_graph(
             active_popups=tuple(popup_labels),
         )
 
+    scene_name = str(payload.get("scene", "") or "").strip()
+    if scene_name.lower() == "loadingscene":
+        return UiNodeMatch(
+            node="Loading",
+            confidence=1.0,
+            source="scene",
+            in_transition=True,
+            is_active_run_barrier=False,
+            active_panels=tuple(panel_labels),
+            active_popups=tuple(popup_labels),
+        )
+
     # 1. Popup precedence (NetworkErrorPopup overrides everything so transient errors auto-retry)
     if _detect_network_error_popup(payload):
         return UiNodeMatch(
@@ -531,8 +621,20 @@ def resolve_ui_graph(
 
     popup_node = _lookup_node_from_candidates(popup_cands, _POPUP_TYPE_TO_NODE, graph, "popup_types")
     if popup_node is None:
-        if _detect_reentry_popup(payload):
+        if _detect_reward_popup(payload, mirror_payload):
+            popup_node = "MD_RewardPopup"
+        elif _detect_reward_item_list_popup(payload):
+            popup_node = "MD_RewardItemListPopup"
+        elif _detect_battle_pass_exp_popup(payload):
+            popup_node = "MD_BattlePassExpPopup"
+        elif _detect_reentry_popup(payload):
             popup_node = "MD_ReEntryPopup"
+        elif _detect_entry_popup(payload):
+            popup_node = "MD_EntryPopup"
+        elif _detect_rest_buff_purchase_popup(payload):
+            popup_node = "MD_RestBuffPurchasePopup"
+        elif _detect_exit_popup(payload):
+            popup_node = "MD_ExitPopup"
         elif _detect_ego_gift_info_popup(payload):
             popup_node = "MD_EgoGiftInfoPopup"
     if popup_node is not None:
@@ -608,7 +710,6 @@ def resolve_ui_graph(
         )
 
     # 4b. Login scene check
-    scene_name = str(payload.get("scene", "") or "").strip()
     if scene_name.lower() == "loginscene":
         return UiNodeMatch(
             node="Login",

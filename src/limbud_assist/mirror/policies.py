@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -526,3 +527,101 @@ def evaluate_clash_guard(battle_state: dict[str, Any], mode: str) -> dict[str, A
             "reason": f"Switching threatened sinner(s) {threatened} to defense",
         }
     return {"action": "none", "sinner_ids": [], "reason": f"Unsupported clash guard mode: {mode}"}
+
+
+@dataclass(frozen=True)
+class ExitRewardDecision:
+    """Decision for MirrorDungeonRewardPopup when exiting a Mirror Dungeon run."""
+
+    action: str  # "claim" | "give_up" | "to_list"
+    cleared_floor: int
+    module_consumption: int
+    battle_pass_exp: int
+    bp_per_module: float
+    reason: str
+
+
+def evaluate_md_exit_reward(
+    mirror_state: dict[str, Any],
+    *,
+    min_claim_floor: int = 3,
+    allow_claim: bool = True,
+    available_modules: int | None = None,
+) -> ExitRewardDecision:
+    """Evaluate whether to claim, preserve ('to_list'), or forfeit ('give_up') MD exit rewards."""
+    reward_popup = mirror_state.get("rewardPopup")
+    rp = reward_popup if isinstance(reward_popup, dict) else {}
+
+    cleared_floor = _extract_int(rp, "clearedFloor", "cleared_floor", default=0)
+    if cleared_floor <= 0:
+        cleared_floor = _extract_int(
+            mirror_state, "currentFloor", "floor", "floorNumber", "floor_number", default=0
+        )
+
+    module_consumption = max(0, _extract_int(rp, "moduleConsumption", "module_consumption", default=0))
+    battle_pass_exp = max(0, _extract_int(rp, "battlePassExp", "battle_pass_exp", default=0))
+    is_confirmable = bool(rp.get("isConfirmable", rp.get("is_confirmable", True)))
+    bp_per_module = (
+        float(battle_pass_exp) / float(module_consumption)
+        if module_consumption > 0
+        else float(battle_pass_exp)
+    )
+
+    if not allow_claim:
+        return ExitRewardDecision(
+            action="give_up",
+            cleared_floor=cleared_floor,
+            module_consumption=module_consumption,
+            battle_pass_exp=battle_pass_exp,
+            bp_per_module=bp_per_module,
+            reason="Claiming disabled (zero-cost/test mode); giving up rewards.",
+        )
+
+    if cleared_floor < min_claim_floor:
+        return ExitRewardDecision(
+            action="give_up",
+            cleared_floor=cleared_floor,
+            module_consumption=module_consumption,
+            battle_pass_exp=battle_pass_exp,
+            bp_per_module=bp_per_module,
+            reason=(
+                f"Cleared floor {cleared_floor} < min_claim_floor {min_claim_floor}; "
+                "giving up rewards to save Enkephalin Modules."
+            ),
+        )
+
+    if available_modules is not None and module_consumption > 0 and available_modules < module_consumption:
+        return ExitRewardDecision(
+            action="to_list",
+            cleared_floor=cleared_floor,
+            module_consumption=module_consumption,
+            battle_pass_exp=battle_pass_exp,
+            bp_per_module=bp_per_module,
+            reason=(
+                f"Insufficient Enkephalin Modules ({available_modules} < {module_consumption}) "
+                f"for floor {cleared_floor} clear; returning to list to preserve rewards."
+            ),
+        )
+
+    if not is_confirmable:
+        return ExitRewardDecision(
+            action="give_up",
+            cleared_floor=cleared_floor,
+            module_consumption=module_consumption,
+            battle_pass_exp=battle_pass_exp,
+            bp_per_module=bp_per_module,
+            reason="Reward popup is not confirmable; giving up rewards.",
+        )
+
+    return ExitRewardDecision(
+        action="claim",
+        cleared_floor=cleared_floor,
+        module_consumption=module_consumption,
+        battle_pass_exp=battle_pass_exp,
+        bp_per_module=bp_per_module,
+        reason=(
+            f"Claiming floor {cleared_floor} rewards "
+            f"(+{battle_pass_exp} BP exp for {module_consumption} module(s), "
+            f"{bp_per_module:.2f} BP/module)."
+        ),
+    )

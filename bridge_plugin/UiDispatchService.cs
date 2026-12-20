@@ -257,7 +257,8 @@ internal sealed class UiDispatchService
             Toggle? unityToggle = null,
             global::VirtualToggle? virtualToggle = null,
             string? slotTypeOverride = null,
-            string? textOverride = null)
+            string? textOverride = null,
+            Transform? boundsTransformOverride = null)
         {
             if (!UnityLookup.IsUnityAlive(component) || !UnityLookup.IsUnityAlive(component.gameObject))
             {
@@ -294,7 +295,10 @@ internal sealed class UiDispatchService
             var text = !string.IsNullOrWhiteSpace(textOverride)
                 ? textOverride!.Trim()
                 : ExtractButtonText(transform);
-            var (cx, cy, width, height) = UnityLookup.GetScreenBounds(transform);
+            var boundsTransform = UnityLookup.IsUnityAlive(boundsTransformOverride)
+                ? boundsTransformOverride!
+                : transform;
+            var (cx, cy, width, height) = UnityLookup.GetScreenBounds(boundsTransform);
             var canvasOrder = UnityLookup.GetCanvasSortingOrder(transform);
             var onScreen = width > 0 && height > 0 && cx >= 0 && cx <= Screen.width && cy >= 0 && cy <= Screen.height;
 
@@ -422,6 +426,27 @@ internal sealed class UiDispatchService
             }
 
             var targetComp = UnityLookup.IsUnityAlive(pBtn._trigger) ? (Component)pBtn._trigger : pBtn;
+            Transform? boundsOverride = null;
+            if (UnityLookup.IsUnityAlive(pBtn._trigger))
+            {
+                var (_, _, tw, th) = UnityLookup.GetScreenBounds(pBtn._trigger.transform);
+                if (tw <= 0 || th <= 0)
+                {
+                    if (UnityLookup.IsUnityAlive(pBtn.rect_actionObject))
+                    {
+                        var (_, _, rw, rh) = UnityLookup.GetScreenBounds(pBtn.rect_actionObject.transform);
+                        if (rw > 0 && rh > 0)
+                        {
+                            boundsOverride = pBtn.rect_actionObject.transform;
+                        }
+                    }
+
+                    if (boundsOverride == null)
+                    {
+                        boundsOverride = pBtn.transform;
+                    }
+                }
+            }
             var sinnerName = string.Empty;
             var sinnerId = 0;
             var rate = 0f;
@@ -466,7 +491,8 @@ internal sealed class UiDispatchService
                 "EventTrigger",
                 targetComp,
                 slotTypeOverride: "PersonalityChoiceButton",
-                textOverride: labelParts.Count > 0 ? string.Join(" ", labelParts) : null);
+                textOverride: labelParts.Count > 0 ? string.Join(" ", labelParts) : null,
+                boundsTransformOverride: boundsOverride);
         }
 
         return results;
@@ -572,7 +598,11 @@ internal sealed class UiDispatchService
             else if (path.EndsWith("/" + targetPath, StringComparison.OrdinalIgnoreCase) ||
                      string.Equals(name, targetPath, StringComparison.OrdinalIgnoreCase))
             {
-                score += 800;
+                score += 900;
+            }
+            else if (path.Contains("/" + targetPath + "/", StringComparison.OrdinalIgnoreCase))
+            {
+                score += 850;
             }
             else if (path.Contains(targetPath, StringComparison.OrdinalIgnoreCase))
             {

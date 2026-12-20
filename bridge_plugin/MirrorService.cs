@@ -71,8 +71,14 @@ internal sealed class MirrorService
                 if (!active)
                 {
                     writer.WriteBoolean("ok", false);
+                    writer.WriteBoolean("progressInvoked", false);
+                    writer.WriteBoolean("skippedText", false);
                     writer.WriteString("sceneState", "NONE");
                     writer.WriteString("method", string.Empty);
+                    writer.WriteStartArray("attempted");
+                    writer.WriteEndArray();
+                    writer.WriteBoolean("hasControllerProgressButton", false);
+                    writer.WriteBoolean("hasBoxProgressButton", false);
                     writer.WriteString("reason", "ChoiceEventController is not active");
                     writer.WriteEndObject();
                     return;
@@ -81,10 +87,17 @@ internal sealed class MirrorService
                 var sceneState = string.Empty;
                 try { sceneState = controller!._currentSceneType.ToString(); } catch { }
 
-                var invoked = false;
+                var skippedText = false;
+                var progressInvoked = false;
                 var method = string.Empty;
+                var skipMethod = string.Empty;
+                var attempted = new List<string>();
+                var boxProgressButtons = new List<global::UIButton>();
+                var hasBoxProgressButton = false;
+                var hasControllerProgressButton = false;
 
-                // 1. Check active ChoiceScrollViewBox instances under ChoiceEventController.
+                // 1. Trigger typewriter skip on active non-blocked ChoiceScrollViewBoxes
+                //    without short-circuiting narration progress buttons.
                 try
                 {
                     var scrollBoxes = controller!.GetComponentsInChildren<global::ChoiceScrollViewBox>(false);
@@ -105,44 +118,53 @@ internal sealed class MirrorService
                                 continue;
                             }
 
-                            if (UnityLookup.IsUnityAlive(box.btn_storySkip) &&
-                                box.btn_storySkip.gameObject.activeInHierarchy &&
-                                box.btn_storySkip.IsAvailable())
-                            {
-                                box.btn_storySkip.OnClickIfAvailable(false);
-                                invoked = true;
-                                method = "ChoiceScrollViewBox.btn_storySkip";
-                            }
-                            else if (UnityLookup.IsUnityAlive(box.btn_storySkipSide) &&
-                                     box.btn_storySkipSide.gameObject.activeInHierarchy &&
-                                     box.btn_storySkipSide.IsAvailable())
-                            {
-                                box.btn_storySkipSide.OnClickIfAvailable(false);
-                                invoked = true;
-                                method = "ChoiceScrollViewBox.btn_storySkipSide";
-                            }
-
                             try
                             {
-                                box.OnNextDescription();
-                                if (!invoked)
+                                if (UnityLookup.IsUnityAlive(box.btn_storySkip) &&
+                                    box.btn_storySkip.gameObject.activeInHierarchy &&
+                                    box.btn_storySkip.IsAvailable())
                                 {
-                                    invoked = true;
-                                    method = "ChoiceScrollViewBox.OnNextDescription";
+                                    box.btn_storySkip.OnClickIfAvailable(false);
+                                    skippedText = true;
+                                    if (string.IsNullOrEmpty(skipMethod)) skipMethod = "ChoiceScrollViewBox.btn_storySkip";
+                                    attempted.Add("ChoiceScrollViewBox.btn_storySkip");
+                                }
+                                else if (UnityLookup.IsUnityAlive(box.btn_storySkipSide) &&
+                                         box.btn_storySkipSide.gameObject.activeInHierarchy &&
+                                         box.btn_storySkipSide.IsAvailable())
+                                {
+                                    box.btn_storySkipSide.OnClickIfAvailable(false);
+                                    skippedText = true;
+                                    if (string.IsNullOrEmpty(skipMethod)) skipMethod = "ChoiceScrollViewBox.btn_storySkipSide";
+                                    attempted.Add("ChoiceScrollViewBox.btn_storySkipSide");
                                 }
                             }
                             catch
                             {
                             }
 
-                            var progressBtn = box.GetChoiceEventProgressButton();
-                            if (InvokeProgressButton(progressBtn))
+                            try
                             {
-                                invoked = true;
-                                method = string.IsNullOrEmpty(method)
-                                    ? "ChoiceScrollViewBox.progressButton"
-                                    : method + "+progressButton";
-                                break;
+                                box.OnNextDescription();
+                                skippedText = true;
+                                if (string.IsNullOrEmpty(skipMethod)) skipMethod = "ChoiceScrollViewBox.OnNextDescription";
+                                attempted.Add("ChoiceScrollViewBox.OnNextDescription");
+                            }
+                            catch
+                            {
+                            }
+
+                            try
+                            {
+                                var progressBtn = box.GetChoiceEventProgressButton();
+                                if (UnityLookup.IsUnityAlive(progressBtn))
+                                {
+                                    hasBoxProgressButton = true;
+                                    boxProgressButtons.Add(progressBtn!);
+                                }
+                            }
+                            catch
+                            {
                             }
                         }
                     }
@@ -151,73 +173,142 @@ internal sealed class MirrorService
                 {
                 }
 
-                // 2. Fallback to ChoiceSectionUI skip button or ResultSectionUI progress button / trigger.
-                if (!invoked && UnityLookup.IsUnityAlive(controller!._choiceSectionUI))
+                // 2. Attempt ALL progress triggers until one succeeds.
+                for (var i = 0; i < boxProgressButtons.Count && !progressInvoked; i++)
                 {
-                    var skipBtn = controller._choiceSectionUI!.btn_skip;
-                    if (UnityLookup.IsUnityAlive(skipBtn) &&
-                        skipBtn.gameObject.activeInHierarchy &&
-                        skipBtn.IsAvailable())
+                    attempted.Add("ChoiceScrollViewBox.progressButton");
+                    if (InvokeProgressButton(boxProgressButtons[i]))
                     {
-                        skipBtn.OnClickIfAvailable(false);
-                        invoked = true;
-                        method = "ChoiceSectionUI.btn_skip";
+                        progressInvoked = true;
+                        method = "ChoiceScrollViewBox.progressButton";
                     }
                 }
 
-                if (!invoked && UnityLookup.IsUnityAlive(controller!._resultSectionUI))
+                try
                 {
-                    var resProgress = controller!._resultSectionUI!.GetChoiceEventProgressButton();
-                    if (InvokeProgressButton(resProgress))
+                    var ctrlProgressBtn = controller!.btn_choiceEventController;
+                    hasControllerProgressButton = UnityLookup.IsUnityAlive(ctrlProgressBtn);
+                    if (!progressInvoked && hasControllerProgressButton)
                     {
-                        invoked = true;
-                        method = "ResultSectionUI.progressButton";
+                        attempted.Add("ChoiceEventController.btn_choiceEventController");
+                        if (InvokeProgressButton(ctrlProgressBtn))
+                        {
+                            progressInvoked = true;
+                            method = "ChoiceEventController.btn_choiceEventController";
+                        }
                     }
-                    else if (UnityLookup.IsUnityAlive(controller._resultSectionUI.trigger_nextEvent) &&
-                             controller._resultSectionUI.trigger_nextEvent.gameObject.activeInHierarchy &&
-                             UnityLookup.IsUnityAlive(EventSystem.current))
+                }
+                catch
+                {
+                }
+
+                if (!progressInvoked && UnityLookup.IsUnityAlive(controller!._choiceSectionUI))
+                {
+                    try
                     {
-                        var triggerGo = controller._resultSectionUI.trigger_nextEvent.gameObject;
-                        var ped = new PointerEventData(EventSystem.current!)
+                        var skipBtn = controller._choiceSectionUI!.btn_skip;
+                        if (UnityLookup.IsUnityAlive(skipBtn) &&
+                            skipBtn.gameObject.activeInHierarchy &&
+                            skipBtn.IsAvailable())
                         {
-                            button = PointerEventData.InputButton.Left,
-                            clickCount = 1,
-                        };
-                        ExecuteEvents.ExecuteHierarchy(triggerGo, ped, ExecuteEvents.pointerEnterHandler);
-                        ExecuteEvents.ExecuteHierarchy(triggerGo, ped, ExecuteEvents.pointerDownHandler);
-                        ExecuteEvents.ExecuteHierarchy(triggerGo, ped, ExecuteEvents.pointerUpHandler);
-                        var clicked = ExecuteEvents.ExecuteHierarchy(triggerGo, ped, ExecuteEvents.pointerClickHandler);
-                        ExecuteEvents.ExecuteHierarchy(triggerGo, ped, ExecuteEvents.pointerExitHandler);
-                        if (UnityLookup.IsUnityAlive(clicked))
+                            attempted.Add("ChoiceSectionUI.btn_skip");
+                            skipBtn.OnClickIfAvailable(false);
+                            progressInvoked = true;
+                            method = "ChoiceSectionUI.btn_skip";
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                if (!progressInvoked && UnityLookup.IsUnityAlive(controller!._resultSectionUI))
+                {
+                    try
+                    {
+                        var resProgress = controller!._resultSectionUI!.GetChoiceEventProgressButton();
+                        if (UnityLookup.IsUnityAlive(resProgress))
                         {
-                            invoked = true;
-                            method = "ResultSectionUI.trigger_nextEvent";
+                            attempted.Add("ResultSectionUI.progressButton");
+                            if (InvokeProgressButton(resProgress))
+                            {
+                                progressInvoked = true;
+                                method = "ResultSectionUI.progressButton";
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+
+                    if (!progressInvoked &&
+                        UnityLookup.IsUnityAlive(controller._resultSectionUI.trigger_nextEvent) &&
+                        controller._resultSectionUI.trigger_nextEvent.gameObject.activeInHierarchy &&
+                        UnityLookup.IsUnityAlive(EventSystem.current))
+                    {
+                        try
+                        {
+                            attempted.Add("ResultSectionUI.trigger_nextEvent");
+                            var triggerGo = controller._resultSectionUI.trigger_nextEvent.gameObject;
+                            var ped = new PointerEventData(EventSystem.current!)
+                            {
+                                button = PointerEventData.InputButton.Left,
+                                clickCount = 1,
+                            };
+                            ExecuteEvents.ExecuteHierarchy(triggerGo, ped, ExecuteEvents.pointerEnterHandler);
+                            ExecuteEvents.ExecuteHierarchy(triggerGo, ped, ExecuteEvents.pointerDownHandler);
+                            ExecuteEvents.ExecuteHierarchy(triggerGo, ped, ExecuteEvents.pointerUpHandler);
+                            var clicked = ExecuteEvents.ExecuteHierarchy(triggerGo, ped, ExecuteEvents.pointerClickHandler);
+                            ExecuteEvents.ExecuteHierarchy(triggerGo, ped, ExecuteEvents.pointerExitHandler);
+                            if (UnityLookup.IsUnityAlive(clicked))
+                            {
+                                progressInvoked = true;
+                                method = "ResultSectionUI.trigger_nextEvent";
+                            }
+                        }
+                        catch
+                        {
                         }
                     }
                 }
 
-                // 3. Final fallback: ChoiceEventController.btn_choiceEventController directly.
-                if (!invoked && InvokeProgressButton(controller!.btn_choiceEventController))
+                var ok = progressInvoked || skippedText;
+                if (string.IsNullOrEmpty(method))
                 {
-                    invoked = true;
-                    method = "ChoiceEventController.btn_choiceEventController";
+                    method = skipMethod;
                 }
 
-                writer.WriteBoolean("ok", invoked);
+                writer.WriteBoolean("ok", ok);
+                writer.WriteBoolean("progressInvoked", progressInvoked);
+                writer.WriteBoolean("skippedText", skippedText);
                 writer.WriteString("sceneState", sceneState);
                 writer.WriteString("method", method);
-                writer.WriteString("reason", invoked ? string.Empty : "No active ChoiceEvent narration progress button available");
+                writer.WriteStartArray("attempted");
+                for (var i = 0; i < attempted.Count; i++)
+                {
+                    writer.WriteStringValue(attempted[i]);
+                }
+                writer.WriteEndArray();
+                writer.WriteBoolean("hasControllerProgressButton", hasControllerProgressButton);
+                writer.WriteBoolean("hasBoxProgressButton", hasBoxProgressButton);
+                writer.WriteString("reason", ok ? string.Empty : "No active ChoiceEvent narration progress button available");
             }
             catch (Exception ex)
             {
                 writer.WriteBoolean("ok", false);
+                writer.WriteBoolean("progressInvoked", false);
+                writer.WriteBoolean("skippedText", false);
                 writer.WriteString("sceneState", "NONE");
                 writer.WriteString("method", string.Empty);
+                writer.WriteStartArray("attempted");
+                writer.WriteEndArray();
+                writer.WriteBoolean("hasControllerProgressButton", false);
+                writer.WriteBoolean("hasBoxProgressButton", false);
                 writer.WriteString("reason", ex.Message);
             }
 
             writer.WriteEndObject();
-        }, initialCapacity: 256, indented: false);
+        }, initialCapacity: 512, indented: false);
     }
 
     private static bool InvokeProgressButton(global::UIButton? btn)
@@ -234,12 +325,27 @@ internal sealed class MirrorService
                 btn.OnClickIfAvailable(false);
                 return true;
             }
+        }
+        catch
+        {
+        }
 
-            if (btn._onClick != null)
+        try
+        {
+            if (btn!._onClick != null)
             {
                 btn._onClick.Invoke();
                 return true;
             }
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            btn!.OnClick(false);
+            return true;
         }
         catch
         {
@@ -263,6 +369,11 @@ internal sealed class MirrorService
                 var shopController = UnityLookup.FindAny<MirrorDungeonShopUIController>();
                 var choiceController = UnityLookup.FindAny<ChoiceEventController>();
                 var battleRewardPopup = UnityLookup.FindAny<global::MirrorDungeonBattleRewardPopup>();
+                var rewardPopup = UnityLookup.FindAny<global::MainUI.MirrorDungeonRewardPopup_Season4>();
+                var rewardPopupActive = UnityLookup.IsUnityAlive(rewardPopup) &&
+                                        UnityLookup.IsUnityAlive(rewardPopup!.gameObject) &&
+                                        rewardPopup.gameObject.activeInHierarchy &&
+                                        rewardPopup.IsOpened;
                 var egoGiftPanel = UnityLookup.FindAny<SelectEgoGiftPanel>();
                 var mountingTrialPanel = UnityLookup.FindAny<SelectEgoGiftWithEnemyBuffPanel>();
                 var achPopup = UnityLookup.FindAny<MirrordungeonAchievementUIPopup>();
@@ -278,6 +389,7 @@ internal sealed class MirrorService
                                || UnityLookup.IsUnityAlive(shopController)
                                || UnityLookup.IsUnityAlive(choiceController)
                                || UnityLookup.IsUnityAlive(battleRewardPopup)
+                               || rewardPopupActive
                                || UnityLookup.IsUnityAlive(egoGiftPanel)
                                || UnityLookup.IsUnityAlive(mountingTrialPanel)
                                || UnityLookup.IsUnityAlive(achPopup)
@@ -357,10 +469,11 @@ internal sealed class MirrorService
                     writer.WriteEndArray();
                 }
 
-                WriteThemeSelection(writer, saveData, themePanel, processType);
+                WriteThemeSelection(writer, saveData, themePanel, processType, isRunning);
                 WriteShopState(writer, saveData, shopController);
                 WriteChoiceEventState(writer, choiceController);
                 WriteBattleRewardPopup(writer, battleRewardPopup);
+                WriteRewardPopup(writer, saveData, rewardPopup);
                 WriteEgoGiftSelection(writer, egoGiftPanel, mountingTrialPanel);
                 WriteAchievementStatus(writer, entrancePanel, achPopup);
             }
@@ -652,9 +765,9 @@ internal sealed class MirrorService
                     }
 
                     var isReachable = nodeId != currentNodeId &&
-                                      (reachableFromCurrent.Contains(nodeId) ||
-                                       isNextable ||
-                                       (reachableFromCurrent.Count == 0 && btnAvailable));
+                                      (reachableFromCurrent.Count > 0
+                                          ? reachableFromCurrent.Contains(nodeId)
+                                          : (isNextable || btnAvailable));
 
                     writer.WriteStartObject();
                     writer.WriteNumber("nodeId", nodeId);
@@ -672,6 +785,7 @@ internal sealed class MirrorService
                     writer.WriteNumber("height", height);
                     writer.WriteBoolean("onScreen", onScreen);
                     writer.WriteBoolean("isReachable", isReachable);
+                    writer.WriteBoolean("isTransitivelyReachable", isNextable);
 
                     writer.WriteStartArray("nextNodes");
                     for (var j = 0; j < nextNodeIds.Count; j++)
@@ -790,7 +904,8 @@ internal sealed class MirrorService
         Utf8JsonWriter writer,
         global::UserMirrorDungeonSaveData? saveData,
         global::MirrorDungeonSelectThemeUIPanel? panel,
-        global::MIRROR_DUNGEON_PROCESS_TYPES processType)
+        global::MIRROR_DUNGEON_PROCESS_TYPES processType,
+        bool isRunning)
     {
         writer.WriteStartObject("themeSelection");
         try
@@ -801,7 +916,7 @@ internal sealed class MirrorService
                               (panel.cg_main == null || panel.cg_main.alpha > 0.05f);
             var selectData = saveData?.currentInfo?.GetSelectThemeData();
             var isWaiting = selectData != null && selectData.IsWaiting();
-            var themeActive = panelActive || (isWaiting && processType == global::MIRROR_DUNGEON_PROCESS_TYPES.SelectThemeOfFloor);
+            var themeActive = panelActive || (isRunning && isWaiting && processType == global::MIRROR_DUNGEON_PROCESS_TYPES.SelectThemeOfFloor);
 
             writer.WriteBoolean("active", themeActive);
             writer.WriteBoolean("panelActive", panelActive);
@@ -1111,6 +1226,48 @@ internal sealed class MirrorService
             writer.WriteString("eventType", eventType);
             writer.WriteString("sceneState", sceneState);
 
+            var confirmButtonPath = string.Empty;
+            var confirmButtonText = string.Empty;
+            try
+            {
+                ChoiceConfirmButton? confirmBtn = null;
+                var choiceConfirm = controller!._choiceSectionUI?.btn_Judgement;
+                if (UnityLookup.IsUnityAlive(choiceConfirm) &&
+                    choiceConfirm!.gameObject.activeInHierarchy &&
+                    choiceConfirm.IsOpened())
+                {
+                    confirmBtn = choiceConfirm;
+                }
+                else
+                {
+                    var resultConfirm = controller._resultSectionUI?.btn_confirm;
+                    if (UnityLookup.IsUnityAlive(resultConfirm) &&
+                        resultConfirm!.gameObject.activeInHierarchy &&
+                        resultConfirm.IsOpened())
+                    {
+                        confirmBtn = resultConfirm;
+                    }
+                }
+
+                if (UnityLookup.IsUnityAlive(confirmBtn))
+                {
+                    var targetTransform = UnityLookup.IsUnityAlive(confirmBtn!.btn_confirm)
+                        ? confirmBtn.btn_confirm.transform
+                        : confirmBtn.transform;
+                    confirmButtonPath = UnityLookup.GetHierarchyPath(targetTransform);
+                    if (UnityLookup.IsUnityAlive(confirmBtn.tmp_buttonContent))
+                    {
+                        confirmButtonText = (confirmBtn.tmp_buttonContent.text ?? string.Empty).Trim();
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            writer.WriteString("confirmButtonPath", confirmButtonPath);
+            writer.WriteString("confirmButtonText", confirmButtonText);
+
             writer.WriteStartArray("options");
             try
             {
@@ -1315,6 +1472,81 @@ internal sealed class MirrorService
         {
             writer.WriteBoolean("active", false);
             writer.WriteString("error", ex.Message);
+        }
+        finally
+        {
+            writer.WriteEndObject();
+        }
+    }
+
+    private static void WriteRewardPopup(
+        Utf8JsonWriter writer,
+        global::UserMirrorDungeonSaveData? saveData,
+        global::MainUI.MirrorDungeonRewardPopup_Season4? popup)
+    {
+        var active = false;
+        var clearedFloor = 0;
+        var moduleConsumption = 0;
+        var battlePassExp = 0;
+        var userExp = 0;
+        var remainChanceCount = 0;
+        var useChanceCount = 0;
+        var totalChanceCount = 0;
+        var isConfirmable = false;
+        var errorMsg = string.Empty;
+
+        try
+        {
+            active = UnityLookup.IsUnityAlive(popup) &&
+                     UnityLookup.IsUnityAlive(popup!.gameObject) &&
+                     popup.gameObject.activeInHierarchy &&
+                     popup.IsOpened;
+            try { clearedFloor = saveData?.currentInfo?.CurrentNode?.CurrentFloor ?? 0; } catch { }
+
+            if (UnityLookup.IsUnityAlive(popup))
+            {
+                global::MainUI.MirrorDungeonRewardPopup_Season4_Model? model = null;
+                try { model = popup!._data; } catch { }
+                if (model != null)
+                {
+                    try { remainChanceCount = model.GetRemainChanceCount(); } catch { }
+                    try { useChanceCount = model.GetUseChanceCount(); } catch { }
+                    try { totalChanceCount = model.GetTotalChanceCount(); } catch { }
+
+                    global::MirrorDungeonRewardData? rewardData = null;
+                    try { rewardData = model.GetRewardData(); } catch { }
+                    if (rewardData != null)
+                    {
+                        try { moduleConsumption = rewardData.ModuleConsumption; } catch { }
+                        try { battlePassExp = rewardData.battlePassCount; } catch { }
+                        try { userExp = rewardData.userExpCount; } catch { }
+                        try { isConfirmable = rewardData.IsConfirmable(); } catch { }
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            active = false;
+            errorMsg = ex.Message;
+        }
+
+        writer.WriteStartObject("rewardPopup");
+        try
+        {
+            writer.WriteBoolean("active", active);
+            writer.WriteNumber("clearedFloor", clearedFloor);
+            writer.WriteNumber("moduleConsumption", moduleConsumption);
+            writer.WriteNumber("battlePassExp", battlePassExp);
+            writer.WriteNumber("userExp", userExp);
+            writer.WriteNumber("remainChanceCount", remainChanceCount);
+            writer.WriteNumber("useChanceCount", useChanceCount);
+            writer.WriteNumber("totalChanceCount", totalChanceCount);
+            writer.WriteBoolean("isConfirmable", isConfirmable);
+            if (!string.IsNullOrEmpty(errorMsg))
+            {
+                writer.WriteString("error", errorMsg);
+            }
         }
         finally
         {

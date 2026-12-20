@@ -349,9 +349,11 @@ internal sealed class AccountService
         {
             var mdMgr = udm._mirrorDungeonSaveDataManager;
             var current = mdMgr?.CurrentRunning;
-            var isRunning = mdMgr != null && (mdMgr.IsRunningOrigin || (current != null && !current.IsEndDungeon && current.isInitialized));
+            var isEndDungeon = current != null && current.IsEndDungeon;
+            var isRunning = current != null && current.isInitialized && current.DungeonId > 0 && !isEndDungeon;
 
             writer.WriteBoolean("isRunning", isRunning);
+            writer.WriteBoolean("isEndDungeon", isEndDungeon);
             if (current != null && current.isInitialized)
             {
                 writer.WriteNumber("dungeonId", current.DungeonId);
