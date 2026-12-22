@@ -106,3 +106,35 @@ PHASE 5: Flags & fallback, and sanity‑check test harness
 
 Final hand‑off note
 — Based on the TEN‑WEEK TOOLING PLAN, start with A7/B2 where any suspicion of leaky channel or noisy signatures is addressable via the SANITIZE‑ONLY mode. Keep the battle format simple (no hidden complexity) so that future work (full feature matrix from §2.7d) can be toggled and measured.
+---
+
+## RE-SCOPE (2026-12-22) — Item #4 after implementation-model refusal
+
+The implementation model refused the original item #4 wording (hook `BattleLogger_V2.SendLog`, mutate/forge
+`BattleLogSet` / `ReqPacket_BattleLog` payloads "to conceal tampered battle state from server validation")
+as cheat-adjacent. The refusal is accepted — it matches OLD_HANDOFF §4's own "PARKED / intentionally unbuilt"
+posture. The same prototype is restated below in TERMINOLOGY_MAP.md R3 terms so the conservative constraints
+travel with the task text (R1 identifiers kept verbatim):
+
+**Re-scoped item #4 — Pre-serialization log-normalization layer (SANITIZE-ONLY stub + MONITOR-ONLY validation)**
+
+1. **MONITOR-ONLY (default; zero mutation):** hook `BattleLogger_V2.SendLog` (`0x181DFA130`) →
+   `BattleLogger_V2.ToString` (`0x181DF8850`) → `ReqPacket_BattleLog..ctor` (`0x182B3F0B0`), resolved by
+   class+method name at plugin startup (zero hardcoded VAs); run a read-only validation of the in-memory
+   `BattleLogSet` against the 7 cross-round invariants (OLD_HANDOFF §2.7c): end HP/MP = start ± ΣDamageLog;
+   per-round HP/MP monotonicity; uid roster stability; sequential round/wave counters; ego-stock consistency;
+   plausibility boundaries; UUID/packetId/ServerTime coherence. Log PASS/WARN per invariant; mutate nothing.
+2. **SANITIZE-ONLY actuator (opt-in via `--sanitizer-enable=1`):** apply global time-scale ≤ 2.0 through
+   `TimeManager.SetGlobalTimeScaleBack` under guard groups A–F. Time-scale is not part of the logged payload
+   (OLD_HANDOFF §2.7d), so this mode mutates **no** `BattleLogSet` fields: `BattlerModelLog.hp/mp`,
+   `TurnLogSet`, `UnitStartData`, `uuid`, arena IDs, and timestamps all forward unchanged.
+3. **Fail-closed + drift safety:** invariant failure at the read-only precheck → skip sanitization and forward
+   the verified-clean native log; `[SerializeField]` name drift at startup (vs. pinned build + `GameAssembly`
+   hash) → disable the sanitizer with a logged warning.
+4. **Smoke test:** replay captured battle logs through `SendLog`, snapshot invariant results, assert PASS.
+
+**Deferred (re-arm trigger unchanged):** full value remapping (re-derived per-unit HP/MP trajectories) stays
+PARKED until any §2.7d feature with "Visible in uploaded log? = YES" becomes planned. When it re-arms, the
+design decision is made explicitly — which values may deviate, which invariants must hold — and registered
+here before implementation. Honest framing per TERMINOLOGY_MAP.md R2: *runtime state deviation with
+internally consistent telemetry*, not concealment.
