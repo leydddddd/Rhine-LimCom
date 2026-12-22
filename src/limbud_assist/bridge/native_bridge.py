@@ -28,12 +28,33 @@ BATTLE_LOG_DIAGNOSTICS_ROUTE = "/battle/log/diagnostics"
 BATTLE_SKIP_CONFIG_ROUTE = "/battle/skip/config"
 BATTLE_SKIP_STATUS_ROUTE = "/battle/skip/status"
 BATTLE_SKIP_HARD_MAX_TIMESCALE = 2.0
+INSTANT_KILL_CONFIG_ROUTE = "/battle/instant_kill/config"
+INSTANT_KILL_STATUS_ROUTE = "/battle/instant_kill/status"
+INSTANT_KILL_HARD_MAX_DAMAGE = 10000
+INSTANT_KILL_DEFAULT_WARN_DAMAGE = 2500
+INSTANT_KILL_DEFAULT_LEVEL_RATIO = 150.0
 _UNSUPPORTED_HTTP_CODES = (404, 405, 501)
 
 
 def _require_strict_bool(value: Any, name: str) -> bool:
     if not isinstance(value, bool):
         raise ValueError(f"{name} must be a bool, got {value!r}")
+    return value
+
+
+def _require_strict_int(
+    value: Any,
+    name: str,
+    *,
+    min_value: int,
+    max_value: int,
+) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an int, got {value!r}")
+    if value < min_value or value > max_value:
+        raise ValueError(
+            f"{name} must be in [{min_value}, {max_value}], got {value!r}"
+        )
     return value
 
 
@@ -52,6 +73,83 @@ def _require_finite_timescale(
             f"{name} must be in [{min_value}, {max_value}], got {value!r}"
         )
     return parsed
+
+
+@dataclass
+class InstantKillConfig:
+    """Configuration for bounded native instant-kill damage amplification."""
+
+    enabled: bool = False
+    enemies_only: bool = True
+    respect_immortal: bool = True
+    require_in_battle: bool = True
+    fail_closed_on_drift: bool = True
+    fail_closed_on_detector: bool = True
+    warn_single_hit_damage: int = INSTANT_KILL_DEFAULT_WARN_DAMAGE
+    max_single_hit_damage: int = INSTANT_KILL_HARD_MAX_DAMAGE
+    max_single_hit_to_level_ratio: float = INSTANT_KILL_DEFAULT_LEVEL_RATIO
+
+    def __post_init__(self) -> None:
+        self.enabled = _require_strict_bool(self.enabled, "enabled")
+        self.enemies_only = _require_strict_bool(self.enemies_only, "enemies_only")
+        self.respect_immortal = _require_strict_bool(
+            self.respect_immortal, "respect_immortal"
+        )
+        self.require_in_battle = _require_strict_bool(
+            self.require_in_battle, "require_in_battle"
+        )
+        self.fail_closed_on_drift = _require_strict_bool(
+            self.fail_closed_on_drift, "fail_closed_on_drift"
+        )
+        self.fail_closed_on_detector = _require_strict_bool(
+            self.fail_closed_on_detector, "fail_closed_on_detector"
+        )
+        self.max_single_hit_damage = _require_strict_int(
+            self.max_single_hit_damage,
+            "max_single_hit_damage",
+            min_value=1,
+            max_value=INSTANT_KILL_HARD_MAX_DAMAGE,
+        )
+        self.warn_single_hit_damage = _require_strict_int(
+            self.warn_single_hit_damage,
+            "warn_single_hit_damage",
+            min_value=1,
+            max_value=self.max_single_hit_damage,
+        )
+        self.max_single_hit_to_level_ratio = _require_finite_timescale(
+            self.max_single_hit_to_level_ratio,
+            "max_single_hit_to_level_ratio",
+            min_value=1.0,
+            max_value=500.0,
+        )
+
+
+@dataclass(frozen=True)
+class InstantKillConfigPushResult:
+    """Outcome of pushing InstantKillConfig to the native bridge."""
+
+    ok: bool
+    status: str
+    config: dict[str, Any] | None
+    hook_installed: bool
+    drift_detected: bool
+    message: str
+
+
+@dataclass(frozen=True)
+class InstantKillStatusResult:
+    """Outcome of fetching instant-kill status from the native bridge."""
+
+    ok: bool
+    status: str
+    config: dict[str, Any] | None
+    hook_installed: bool
+    drift_detected: bool
+    hits_observed: int
+    hits_boosted: int
+    hits_fail_closed: int
+    last_decision: dict[str, Any] | None
+    message: str
 
 
 @dataclass
@@ -959,4 +1057,238 @@ def get_battle_skip_status(
         active_timescale=active_timescale,
         deferred_mode=deferred_mode,
         message="Battle skip status fetched.",
+    )
+
+
+def _extract_payload_field(payload: dict[str, Any], camel: str, snake: str) -> Any:
+    raw = payload.get(camel)
+    if raw is None and snake in payload:
+        raw = payload.get(snake)
+    return raw
+
+
+def _extract_bool_field(
+    payload: dict[str, Any], camel: str, snake: str, default: bool = False
+) -> bool:
+    raw = _extract_payload_field(payload, camel, snake)
+    if raw is None:
+        return default
+    return bool(raw)
+
+
+def _extract_int_field(
+    payload: dict[str, Any], camel: str, snake: str, default: int = 0
+) -> int:
+    raw = _extract_payload_field(payload, camel, snake)
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    return default
+
+
+def _extract_http_error_detail(err_bytes: bytes) -> str:
+    if not err_bytes:
+        return ""
+    try:
+        err_payload = json.loads(err_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return ""
+    if isinstance(err_payload, dict) and err_payload.get("detail") is not None:
+        return str(err_payload["detail"])
+    return ""
+
+
+def instant_kill_config_to_payload(cfg: InstantKillConfig) -> dict[str, Any]:
+    """Serialize an ``InstantKillConfig`` into a fresh JSON-ready dict."""
+    if not isinstance(cfg, InstantKillConfig):
+        raise TypeError(f"Expected InstantKillConfig, got {type(cfg).__name__}")
+    return {
+        "enabled": bool(cfg.enabled),
+        "enemies_only": bool(cfg.enemies_only),
+        "respect_immortal": bool(cfg.respect_immortal),
+        "require_in_battle": bool(cfg.require_in_battle),
+        "fail_closed_on_drift": bool(cfg.fail_closed_on_drift),
+        "fail_closed_on_detector": bool(cfg.fail_closed_on_detector),
+        "warn_single_hit_damage": int(cfg.warn_single_hit_damage),
+        "max_single_hit_damage": int(cfg.max_single_hit_damage),
+        "max_single_hit_to_level_ratio": float(cfg.max_single_hit_to_level_ratio),
+    }
+
+
+def set_instant_kill_config(
+    cfg: InstantKillConfig,
+    *,
+    bridge_url: str = DEFAULT_BRIDGE_URL,
+    timeout_sec: float = 3.0,
+) -> InstantKillConfigPushResult:
+    """Push ``InstantKillConfig`` to ``POST {bridge_url}/battle/instant_kill/config``."""
+    payload_dict = instant_kill_config_to_payload(cfg)
+    base = (bridge_url or DEFAULT_BRIDGE_URL).rstrip("/")
+    url = f"{base}{INSTANT_KILL_CONFIG_ROUTE}"
+    outcome, code, payload, err_bytes, detail_msg = _request_json_object(
+        url,
+        method="POST",
+        body_bytes=json.dumps(payload_dict).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        timeout_sec=timeout_sec,
+    )
+
+    if outcome == "unsupported":
+        return InstantKillConfigPushResult(
+            ok=False,
+            status="unsupported",
+            config=None,
+            hook_installed=False,
+            drift_detected=False,
+            message=f"Instant kill config route unsupported by attached bridge (HTTP {code}).",
+        )
+    if outcome == "http_error":
+        if code == 400:
+            detail = _extract_http_error_detail(err_bytes)
+            msg = (
+                f"Invalid instant kill config (HTTP 400): {detail}"
+                if detail
+                else "Invalid instant kill config (HTTP 400)."
+            )
+            return InstantKillConfigPushResult(
+                ok=False,
+                status="bad_request",
+                config=None,
+                hook_installed=False,
+                drift_detected=False,
+                message=msg,
+            )
+        return InstantKillConfigPushResult(
+            ok=False,
+            status="error",
+            config=None,
+            hook_installed=False,
+            drift_detected=False,
+            message=f"Instant kill config push failed (HTTP {code}).",
+        )
+    if outcome == "unreachable":
+        return InstantKillConfigPushResult(
+            ok=False,
+            status="unreachable",
+            config=None,
+            hook_installed=False,
+            drift_detected=False,
+            message=f"Native bridge unreachable at {url}: {detail_msg}",
+        )
+    if outcome != "ok" or payload is None:
+        return InstantKillConfigPushResult(
+            ok=False,
+            status="error",
+            config=None,
+            hook_installed=False,
+            drift_detected=False,
+            message=f"Invalid instant kill config response from {url}: {detail_msg}",
+        )
+
+    raw_cfg = payload.get("config")
+    resp_cfg = raw_cfg if isinstance(raw_cfg, dict) else None
+    hook_installed = _extract_bool_field(payload, "hookInstalled", "hook_installed")
+    drift_detected = _extract_bool_field(payload, "driftDetected", "drift_detected")
+    return InstantKillConfigPushResult(
+        ok=True,
+        status="ok",
+        config=resp_cfg,
+        hook_installed=hook_installed,
+        drift_detected=drift_detected,
+        message="Instant kill config pushed.",
+    )
+
+
+def get_instant_kill_status(
+    *,
+    bridge_url: str = DEFAULT_BRIDGE_URL,
+    timeout_sec: float = 3.0,
+) -> InstantKillStatusResult:
+    """Fetch instant-kill status from ``GET {bridge_url}/battle/instant_kill/status``."""
+    base = (bridge_url or DEFAULT_BRIDGE_URL).rstrip("/")
+    url = f"{base}{INSTANT_KILL_STATUS_ROUTE}"
+    outcome, code, payload, _err_bytes, detail_msg = _request_json_object(
+        url,
+        method="GET",
+        body_bytes=None,
+        headers={"Accept": "application/json"},
+        timeout_sec=timeout_sec,
+    )
+
+    if outcome == "unsupported":
+        return InstantKillStatusResult(
+            ok=False,
+            status="unsupported",
+            config=None,
+            hook_installed=False,
+            drift_detected=False,
+            hits_observed=0,
+            hits_boosted=0,
+            hits_fail_closed=0,
+            last_decision=None,
+            message=f"Instant kill status route unsupported by attached bridge (HTTP {code}).",
+        )
+    if outcome == "http_error":
+        return InstantKillStatusResult(
+            ok=False,
+            status="error",
+            config=None,
+            hook_installed=False,
+            drift_detected=False,
+            hits_observed=0,
+            hits_boosted=0,
+            hits_fail_closed=0,
+            last_decision=None,
+            message=f"Instant kill status fetch failed (HTTP {code}).",
+        )
+    if outcome == "unreachable":
+        return InstantKillStatusResult(
+            ok=False,
+            status="unreachable",
+            config=None,
+            hook_installed=False,
+            drift_detected=False,
+            hits_observed=0,
+            hits_boosted=0,
+            hits_fail_closed=0,
+            last_decision=None,
+            message=f"Native bridge unreachable at {url}: {detail_msg}",
+        )
+    if outcome != "ok" or payload is None:
+        return InstantKillStatusResult(
+            ok=False,
+            status="error",
+            config=None,
+            hook_installed=False,
+            drift_detected=False,
+            hits_observed=0,
+            hits_boosted=0,
+            hits_fail_closed=0,
+            last_decision=None,
+            message=f"Invalid instant kill status response from {url}: {detail_msg}",
+        )
+
+    raw_cfg = payload.get("config")
+    resp_cfg = raw_cfg if isinstance(raw_cfg, dict) else None
+    hook_installed = _extract_bool_field(payload, "hookInstalled", "hook_installed")
+    drift_detected = _extract_bool_field(payload, "driftDetected", "drift_detected")
+    hits_observed = _extract_int_field(payload, "hitsObserved", "hits_observed")
+    hits_boosted = _extract_int_field(payload, "hitsBoosted", "hits_boosted")
+    hits_fail_closed = _extract_int_field(payload, "hitsFailClosed", "hits_fail_closed")
+    raw_last = _extract_payload_field(payload, "lastDecision", "last_decision")
+    last_decision = raw_last if isinstance(raw_last, dict) else None
+
+    return InstantKillStatusResult(
+        ok=True,
+        status="ok",
+        config=resp_cfg,
+        hook_installed=hook_installed,
+        drift_detected=drift_detected,
+        hits_observed=hits_observed,
+        hits_boosted=hits_boosted,
+        hits_fail_closed=hits_fail_closed,
+        last_decision=last_decision,
+        message="Instant kill status fetched.",
     )
