@@ -17,6 +17,7 @@ from limbud_assist.battle_log import (
     CANONICAL_INVARIANTS,
     BattleLogParseError,
     ValidationReport,
+    live_validation_config,
     parse_battle_log_envelope,
     parse_battle_log_set,
     validate_battle_log,
@@ -91,6 +92,11 @@ def _build_parser() -> argparse.ArgumentParser:
         type=str,
         metavar="DIR_OR_GLOB",
         help="Batch-validate BattleLogSet/ReqPacket_BattleLog JSON files in a directory or glob offline.",
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Use calibrated live-capture validation config (live_validation_config) with --validate-log / --validate-log-batch.",
     )
     parser.add_argument(
         "--record-battle",
@@ -223,7 +229,9 @@ def _run_mode(mode: str, cfg: AppConfig, *, force_dry_run: bool) -> int:
         client.close()
 
 
-def _load_and_validate_log(file_path: Path) -> tuple[str, ValidationReport]:
+def _load_and_validate_log(
+    file_path: Path, *, live: bool = False
+) -> tuple[str, ValidationReport]:
     """Read, auto-detect, parse, and validate a battle-log JSON file offline."""
     text = file_path.read_text(encoding="utf-8-sig")
     try:
@@ -235,13 +243,14 @@ def _load_and_validate_log(file_path: Path) -> tuple[str, ValidationReport]:
             f"{file_path}: expected JSON object, got {type(raw).__name__}"
         )
 
+    config = live_validation_config() if live else None
     is_envelope = "log" in raw or ("type" in raw and "uuid" in raw)
     if is_envelope:
         envelope, log_set = parse_battle_log_envelope(raw)
-        return "envelope", validate_battle_log(log_set, envelope=envelope)
+        return "envelope", validate_battle_log(log_set, envelope=envelope, config=config)
 
     log_set = parse_battle_log_set(raw)
-    return "standalone", validate_battle_log(log_set)
+    return "standalone", validate_battle_log(log_set, config=config)
 
 
 def _format_invariant_line(invariant_id: int, name: str, status: str, details: Sequence[str]) -> str:
@@ -249,9 +258,9 @@ def _format_invariant_line(invariant_id: int, name: str, status: str, details: S
     return f"  [{status}] #{invariant_id} {name}{detail_suffix}"
 
 
-def _run_validate_log(file_path: Path) -> int:
+def _run_validate_log(file_path: Path, *, live: bool = False) -> int:
     try:
-        kind, report = _load_and_validate_log(file_path)
+        kind, report = _load_and_validate_log(file_path, live=live)
     except (OSError, UnicodeDecodeError, BattleLogParseError) as exc:
         print(f"Validation error for {file_path}: {exc}", file=sys.stderr)
         return 1
@@ -298,7 +307,7 @@ def _format_batch_issue_summary(report: ValidationReport) -> str:
     return " | ".join(parts)
 
 
-def _run_validate_log_batch(target: str) -> int:
+def _run_validate_log_batch(target: str, *, live: bool = False) -> int:
     files = _collect_batch_files(target)
     if not files:
         print(f"No battle-log files matched: {target}", file=sys.stderr)
@@ -314,7 +323,7 @@ def _run_validate_log_batch(target: str) -> int:
     print("Files:")
     for file_path in files:
         try:
-            kind, report = _load_and_validate_log(file_path)
+            kind, report = _load_and_validate_log(file_path, live=live)
         except (OSError, UnicodeDecodeError, BattleLogParseError) as exc:
             overall_counts["ERROR"] += 1
             print(f"  [ERROR] {file_path} — {exc}")
@@ -431,9 +440,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     if args.validate_log is not None:
-        return _run_validate_log(args.validate_log)
+        return _run_validate_log(args.validate_log, live=args.live)
     if args.validate_log_batch is not None:
-        return _run_validate_log_batch(args.validate_log_batch)
+        return _run_validate_log_batch(args.validate_log_batch, live=args.live)
     if args.record_battle is not None:
         if args.variant is None or not args.variant.strip():
             print(

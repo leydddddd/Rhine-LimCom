@@ -16,6 +16,7 @@ from limbud_assist.battle_log import (
     BattleLogSet,
     ValidationConfig,
     check_schema_anchors,
+    live_validation_config,
     parse_battle_log_envelope,
     parse_battle_log_file,
     parse_battle_log_set,
@@ -649,3 +650,350 @@ def test_invariant_7_envelope_and_cross_packet_sequence() -> None:
     assert any("duplicate packet UUID" in d for d in seq_fail.details)
     assert any("non-increasing packet_id" in d for d in seq_fail.details)
     assert any("inter-battle interval" in d for d in seq_fail.details)
+
+
+# ---------------------------------------------------------------------------
+# 4. W6 live-capture calibration tests
+# ---------------------------------------------------------------------------
+
+
+def _make_base_live_test_dict(
+    *,
+    extra_un: list[dict[str, Any]] | None = None,
+    ba_turns: list[list[dict[str, Any]]] | None = None,
+    dam_turns: list[list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
+    """Build a minimal 2-turn single-wave fixture for targeted W6 calibration checks."""
+    un = [
+        {
+            "pid": 10101,
+            "l": 45,
+            "sl": 4,
+            "pn": 1,
+            "hp": 200,
+            "mp": 0,
+            "egs": [{"id": 20101, "l": 4}],
+        }
+    ]
+    if extra_un:
+        un.extend(extra_un)
+    default_ba = [
+        [
+            {"uid": 1, "id": 10101, "hp": 200, "mp": 0, "bf": []},
+            {"uid": 10, "id": 1092, "hp": 100, "mp": 0, "bf": []},
+        ],
+        [
+            {"uid": 1, "id": 10101, "hp": 200, "mp": 5, "bf": []},
+            {"uid": 10, "id": 1092, "hp": 100, "mp": 0, "bf": []},
+        ],
+    ]
+    default_dam: list[list[dict[str, Any]]] = [[], []]
+    ba_list = ba_turns if ba_turns is not None else default_ba
+    dam_list = dam_turns if dam_turns is not None else default_dam
+    logs = []
+    for idx, (ba, dam) in enumerate(zip(ba_list, dam_list), start=1):
+        logs.append(
+            {
+                "w": 1,
+                "r": idx,
+                "ba": ba,
+                "sk": [
+                    {
+                        "uid": 1,
+                        "aid": idx,
+                        "sid": 1010101,
+                        "ty": 1,
+                        "ta": 10,
+                        "i": 0,
+                        "aw": 0,
+                        "tc": 1,
+                    }
+                ],
+                "egs": [2, 1, 0, 1, 0, 2, 1],
+                "dam": dam,
+            }
+        )
+    return {
+        "v": 2,
+        "before": {
+            "t": 1,
+            "sid": 500101,
+            "egi": [{"id": 9001, "t": 1, "un": 0, "ul": 0}],
+            "egs": [2, 1, 0, 1, 0, 2, 1],
+            "un": un,
+            "f": 101,
+        },
+        "logs": logs,
+    }
+
+
+def test_w6_live_calibrated_sample_fixture_strict_fails_and_live_warns() -> None:
+    fixture = Path(__file__).parent / "fixtures" / "battle_log" / "live_calibrated_sample.json"
+    env, log_set = parse_battle_log_envelope(fixture.read_text(encoding="utf-8"))
+
+    strict_rep = validate_battle_log(log_set, envelope=env)
+    assert strict_rep.passed is False
+    assert strict_rep.status == "FAIL"
+    assert strict_rep.by_id(1).status == "FAIL"
+    assert strict_rep.by_id(2).status == "FAIL"
+    assert strict_rep.by_id(3).status == "FAIL"
+
+    live_rep = validate_battle_log(log_set, envelope=env, config=live_validation_config())
+    assert live_rep.passed is True
+    assert live_rep.status == "WARN"
+    assert live_rep.by_id(1).status == "WARN"
+    assert live_rep.by_id(2).status == "WARN"
+    assert live_rep.by_id(3).status == "WARN"
+    for inv_id in range(4, 8):
+        assert live_rep.by_id(inv_id).status == "PASS"
+
+
+def test_w6_o1_unmatched_bench_unit_strict_fail_vs_live_warn() -> None:
+    raw = _make_base_live_test_dict(
+        extra_un=[
+            {
+                "pid": 11201,
+                "l": 45,
+                "sl": 4,
+                "pn": 2,
+                "hp": 180,
+                "mp": 0,
+                "egs": [{"id": 21201, "l": 2}],
+            }
+        ]
+    )
+    log_set = parse_battle_log_set(raw)
+
+    strict_rep = validate_battle_log(log_set)
+    assert strict_rep.by_id(1).status == "FAIL"
+    assert any("pid=11201" in d for d in strict_rep.by_id(1).details)
+
+    live_rep = validate_battle_log(log_set, config=live_validation_config())
+    assert live_rep.by_id(1).status == "WARN"
+    assert live_rep.passed is True
+    assert any("bench/undeployed" in d for d in live_rep.by_id(1).details)
+
+
+def test_w6_o2a_body_part_pairing_duplicate_ids_and_multipart_abnormality() -> None:
+    # Duplicate enemy IDs: (uid=10/11 id=1092/109201) and (uid=12/13 id=1092/109201)
+    # Plus multi-part Abnormality: uid=20 id=8001 with parts uid=21 id=800101 and uid=22 id=800102
+    raw = _make_base_live_test_dict(
+        ba_turns=[
+            [
+                {"uid": 1, "id": 10101, "hp": 200, "mp": 0, "bf": []},
+                {"uid": 10, "id": 1092, "hp": 150, "mp": 0, "bf": []},
+                {"uid": 11, "id": 109201, "hp": 100, "mp": 0, "bf": []},
+                {"uid": 12, "id": 1092, "hp": 120, "mp": 0, "bf": []},
+                {"uid": 13, "id": 109201, "hp": 80, "mp": 0, "bf": []},
+                {"uid": 20, "id": 8001, "hp": 500, "mp": 0, "bf": []},
+                {"uid": 21, "id": 800101, "hp": 200, "mp": 0, "bf": []},
+                {"uid": 22, "id": 800102, "hp": 200, "mp": 0, "bf": []},
+            ],
+            [
+                {"uid": 1, "id": 10101, "hp": 200, "mp": 5, "bf": []},
+                {"uid": 10, "id": 1092, "hp": 110, "mp": 0, "bf": []},
+                {"uid": 11, "id": 109201, "hp": 60, "mp": 0, "bf": []},
+                {"uid": 12, "id": 1092, "hp": 70, "mp": 0, "bf": []},
+                {"uid": 13, "id": 109201, "hp": 30, "mp": 0, "bf": []},
+                {"uid": 20, "id": 8001, "hp": 380, "mp": 0, "bf": []},
+                {"uid": 21, "id": 800101, "hp": 150, "mp": 0, "bf": []},
+                {"uid": 22, "id": 800102, "hp": 130, "mp": 0, "bf": []},
+            ],
+        ],
+        dam_turns=[
+            [
+                {"id1": 1, "id2": 11, "aid": 1, "val": 40, "dst": 0, "bfk": 0},
+                {"id1": 1, "id2": 13, "aid": 2, "val": 50, "dst": 0, "bfk": 0},
+                {"id1": 1, "id2": 21, "aid": 3, "val": 50, "dst": 0, "bfk": 0},
+                {"id1": 1, "id2": 22, "aid": 4, "val": 70, "dst": 0, "bfk": 0},
+            ],
+            [],
+        ],
+    )
+    log_set = parse_battle_log_set(raw)
+
+    strict_rep = validate_battle_log(log_set)
+    assert strict_rep.by_id(1).status == "FAIL"
+    assert strict_rep.by_id(2).status == "FAIL"
+
+    live_rep = validate_battle_log(log_set, config=live_validation_config())
+    assert live_rep.by_id(1).status == "PASS"
+    assert live_rep.by_id(2).status == "PASS"
+    assert live_rep.by_id(3).status == "PASS"
+    assert live_rep.passed is True
+
+
+def test_w6_o2b_shield_mitigation_per_turn_and_end_state() -> None:
+    # Part uid=11 starts at 100, takes 40 logged dmg, drops only to 75 (15 shielded)
+    # Body uid=10 starts at 200, takes 40 effective dmg, drops to 160 (exact)
+    raw = _make_base_live_test_dict(
+        ba_turns=[
+            [
+                {"uid": 1, "id": 10101, "hp": 200, "mp": 0, "bf": []},
+                {"uid": 10, "id": 1092, "hp": 200, "mp": 0, "bf": []},
+                {"uid": 11, "id": 109201, "hp": 100, "mp": 0, "bf": []},
+            ],
+            [
+                {"uid": 1, "id": 10101, "hp": 200, "mp": 5, "bf": []},
+                {"uid": 10, "id": 1092, "hp": 160, "mp": 0, "bf": []},
+                {"uid": 11, "id": 109201, "hp": 75, "mp": 0, "bf": []},
+            ],
+        ],
+        dam_turns=[
+            [{"id1": 1, "id2": 11, "aid": 1, "val": 40, "dst": 0, "bfk": 0}],
+            [],
+        ],
+    )
+    log_set = parse_battle_log_set(raw)
+
+    strict_rep = validate_battle_log(log_set)
+    assert strict_rep.by_id(1).status == "FAIL"
+
+    live_rep = validate_battle_log(log_set, config=live_validation_config())
+    inv1 = live_rep.by_id(1)
+    assert inv1.status == "WARN"
+    assert live_rep.passed is True
+    assert any("unlogged HP mitigation/shield" in d and "uid=11" in d for d in inv1.details)
+    # End-state for uid=11 must not emit a FAIL detail when mitigation flag covers the surplus
+    assert not any("End-state uid=11" in d for d in inv1.details)
+
+
+def test_w6_o2c_and_small_drift_vs_large_drop() -> None:
+    # (a) Unlogged +5 heal
+    raw_heal = _make_base_live_test_dict(
+        ba_turns=[
+            [
+                {"uid": 1, "id": 10101, "hp": 200, "mp": 0, "bf": []},
+                {"uid": 10, "id": 1092, "hp": 100, "mp": 0, "bf": []},
+            ],
+            [
+                {"uid": 1, "id": 10101, "hp": 205, "mp": 5, "bf": []},
+                {"uid": 10, "id": 1092, "hp": 100, "mp": 0, "bf": []},
+            ],
+        ]
+    )
+    log_heal = parse_battle_log_set(raw_heal)
+    assert validate_battle_log(log_heal).by_id(1).status == "FAIL"
+    assert validate_battle_log(log_heal).by_id(2).status == "FAIL"
+    live_heal = validate_battle_log(log_heal, config=live_validation_config())
+    assert live_heal.by_id(1).status == "WARN"
+    assert live_heal.by_id(2).status == "WARN"
+    assert live_heal.passed is True
+
+    # (b) Small unlogged HP drop <= 5 (drift=5): FAIL strict, WARN live
+    raw_small_drift = _make_base_live_test_dict(
+        ba_turns=[
+            [
+                {"uid": 1, "id": 10101, "hp": 200, "mp": 0, "bf": []},
+                {"uid": 10, "id": 1092, "hp": 100, "mp": 0, "bf": []},
+            ],
+            [
+                {"uid": 1, "id": 10101, "hp": 195, "mp": 5, "bf": []},
+                {"uid": 10, "id": 1092, "hp": 100, "mp": 0, "bf": []},
+            ],
+        ]
+    )
+    log_small = parse_battle_log_set(raw_small_drift)
+    assert validate_battle_log(log_small).by_id(1).status == "FAIL"
+    assert validate_battle_log(log_small).by_id(2).status == "FAIL"
+    live_small = validate_battle_log(log_small, config=live_validation_config())
+    assert live_small.by_id(1).status == "WARN"
+    assert live_small.by_id(2).status == "WARN"
+    assert live_small.passed is True
+
+    # (c) Large unlogged HP drop > 5 (e.g. 10 HP on non-body unit): STILL FAIL under live
+    raw_large_drop = _make_base_live_test_dict(
+        ba_turns=[
+            [
+                {"uid": 1, "id": 10101, "hp": 200, "mp": 0, "bf": []},
+                {"uid": 10, "id": 1092, "hp": 100, "mp": 0, "bf": []},
+            ],
+            [
+                {"uid": 1, "id": 10101, "hp": 190, "mp": 5, "bf": []},
+                {"uid": 10, "id": 1092, "hp": 100, "mp": 0, "bf": []},
+            ],
+        ]
+    )
+    log_large = parse_battle_log_set(raw_large_drop)
+    live_large = validate_battle_log(log_large, config=live_validation_config())
+    assert live_large.passed is False
+    assert live_large.by_id(1).status == "FAIL"
+    assert live_large.by_id(2).status == "FAIL"
+
+
+def test_w6_o3_defeated_removal_warns_while_alive_body_or_part_removal_fails() -> None:
+    # (a) Defeated body+part removed mid-wave -> FAIL strict, WARN live
+    raw_dead_removed = _make_base_live_test_dict(
+        ba_turns=[
+            [
+                {"uid": 1, "id": 10101, "hp": 200, "mp": 0, "bf": []},
+                {"uid": 10, "id": 1092, "hp": 200, "mp": 0, "bf": []},
+                {"uid": 11, "id": 109201, "hp": 100, "mp": 0, "bf": []},
+                {"uid": 12, "id": 1092, "hp": 120, "mp": 0, "bf": []},
+                {"uid": 13, "id": 109201, "hp": 80, "mp": 0, "bf": []},
+            ],
+            [
+                {"uid": 1, "id": 10101, "hp": 200, "mp": 5, "bf": []},
+                {"uid": 10, "id": 1092, "hp": 200, "mp": 0, "bf": []},
+                {"uid": 11, "id": 109201, "hp": 100, "mp": 0, "bf": []},
+            ],
+        ],
+        dam_turns=[
+            [{"id1": 1, "id2": 13, "aid": 1, "val": 120, "dst": 0, "bfk": 0}],
+            [],
+        ],
+    )
+    log_dead = parse_battle_log_set(raw_dead_removed)
+    assert validate_battle_log(log_dead).by_id(3).status == "FAIL"
+    live_dead = validate_battle_log(log_dead, config=live_validation_config())
+    assert live_dead.by_id(3).status == "WARN"
+    assert live_dead.passed is True
+    assert any("defeated units removed mid-wave [12, 13]" in d for d in live_dead.by_id(3).details)
+
+    # (b) Alive body removal (part took non-lethal 50 dmg, body has 120 - 50 = 70 > 0) -> STILL FAIL
+    raw_alive_body = _make_base_live_test_dict(
+        ba_turns=[
+            [
+                {"uid": 1, "id": 10101, "hp": 200, "mp": 0, "bf": []},
+                {"uid": 10, "id": 1092, "hp": 120, "mp": 0, "bf": []},
+                {"uid": 11, "id": 109201, "hp": 80, "mp": 0, "bf": []},
+            ],
+            [
+                {"uid": 1, "id": 10101, "hp": 200, "mp": 5, "bf": []},
+                {"uid": 11, "id": 109201, "hp": 30, "mp": 0, "bf": []},
+            ],
+        ],
+        dam_turns=[
+            [{"id1": 1, "id2": 11, "aid": 1, "val": 50, "dst": 0, "bfk": 0}],
+            [],
+        ],
+    )
+    live_alive_body = validate_battle_log(
+        parse_battle_log_set(raw_alive_body), config=live_validation_config()
+    )
+    assert live_alive_body.by_id(3).status == "FAIL"
+    assert any("units vanished mid-wave [10]" in d for d in live_alive_body.by_id(3).details)
+
+    # (c) Alive part removal (part took non-lethal 50 dmg, part has 80 - 50 = 30 > 0) -> STILL FAIL
+    raw_alive_part = _make_base_live_test_dict(
+        ba_turns=[
+            [
+                {"uid": 1, "id": 10101, "hp": 200, "mp": 0, "bf": []},
+                {"uid": 10, "id": 1092, "hp": 120, "mp": 0, "bf": []},
+                {"uid": 11, "id": 109201, "hp": 80, "mp": 0, "bf": []},
+            ],
+            [
+                {"uid": 1, "id": 10101, "hp": 200, "mp": 5, "bf": []},
+                {"uid": 10, "id": 1092, "hp": 70, "mp": 0, "bf": []},
+            ],
+        ],
+        dam_turns=[
+            [{"id1": 1, "id2": 11, "aid": 1, "val": 50, "dst": 0, "bfk": 0}],
+            [],
+        ],
+    )
+    live_alive_part = validate_battle_log(
+        parse_battle_log_set(raw_alive_part), config=live_validation_config()
+    )
+    assert live_alive_part.by_id(3).status == "FAIL"
+    assert any("units vanished mid-wave [11]" in d for d in live_alive_part.by_id(3).details)

@@ -6,7 +6,7 @@ Implements the canonical 7 invariants documented in ``OLD_HANDOFF.md`` §2.7c.
 from __future__ import annotations
 
 from collections import defaultdict, deque
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 import uuid
@@ -15,6 +15,7 @@ from limbud_assist.battle_log.schema import (
     BattleLogEnvelope,
     BattleLogSet,
     BattlerModelLog,
+    TurnLogSet,
     UnitStartData,
 )
 
@@ -37,9 +38,26 @@ class ValidationConfig:
     max_ego_stock_delta_per_turn: int = 30
     max_mp_delta_per_round: int = 45
     allow_unlogged_hp_heal: bool = False
+    allow_unlogged_hp_mitigation: bool = False
+    allow_unmatched_start_units: bool = False
+    allow_dead_unit_removal: bool = False
+    pair_body_part_damage: bool = False
+    unlogged_hp_drift_warn_limit: int = 0
     min_seconds_per_round: float = 2.0
     warn_seconds_per_round: float = 5.0
     min_inter_battle_seconds: float = 3.0
+
+
+def live_validation_config() -> ValidationConfig:
+    """Return calibrated validation thresholds matching live Limbus Company battle logs."""
+    return ValidationConfig(
+        allow_unlogged_hp_heal=True,
+        allow_unlogged_hp_mitigation=True,
+        allow_unmatched_start_units=True,
+        allow_dead_unit_removal=True,
+        pair_body_part_damage=True,
+        unlogged_hp_drift_warn_limit=5,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,11 +141,61 @@ def _match_start_units(
     return matched, unmatched
 
 
+def _build_body_to_parts_map(
+    turn: TurnLogSet,
+    player_uids: set[int],
+) -> dict[int, tuple[int, ...]]:
+    """Pair non-player part battlers (id >= 100000) to their closest preceding body battler."""
+    parts_by_body: dict[int, list[int]] = defaultdict(list)
+    non_players = [b for b in turn.ba if b.uid not in player_uids]
+    for part in non_players:
+        if part.id < 100000:
+            continue
+        body_id = part.id // 100
+        best_body_uid: int | None = None
+        for body in non_players:
+            if body.id == body_id and body.uid < part.uid:
+                if best_body_uid is None or body.uid > best_body_uid:
+                    best_body_uid = body.uid
+        if best_body_uid is not None:
+            parts_by_body[best_body_uid].append(part.uid)
+    return {body_uid: tuple(part_uids) for body_uid, part_uids in parts_by_body.items()}
+
+
+def _effective_turn_damage(
+    uid: int,
+    dmg_by_target: Mapping[int, int],
+    body_to_parts: Mapping[int, tuple[int, ...]],
+) -> int:
+    """Return damage logged directly on ``uid`` plus any paired enemy parts."""
+    return dmg_by_target.get(uid, 0) + sum(
+        dmg_by_target.get(p, 0) for p in body_to_parts.get(uid, ())
+    )
+
+
+def _effective_cum_damage(
+    log_set: BattleLogSet,
+    start_inclusive: int,
+    end_exclusive: int,
+    target_uid: int,
+    turn_body_to_parts: Sequence[Mapping[int, tuple[int, ...]]],
+) -> int:
+    """Sum positive damage to ``target_uid`` or its paired parts across ``[start_inclusive, end_exclusive)``."""
+    total = 0
+    for t in range(start_inclusive, end_exclusive):
+        paired_parts = turn_body_to_parts[t].get(target_uid, ())
+        for d in log_set.logs[t].dam:
+            if d.val > 0 and (d.id2 == target_uid or d.id2 in paired_parts):
+                total += d.val
+    return total
+
+
 def _check_hp_mp_reconciliation(
     log_set: BattleLogSet,
     matched_players: dict[int, UnitStartData],
     unmatched_players: list[UnitStartData],
     cfg: ValidationConfig,
+    turn_body_to_parts: Sequence[Mapping[int, tuple[int, ...]]],
 ) -> InvariantResult:
     name = "hp_mp_reconciliation"
     if not log_set.logs:
@@ -137,10 +205,16 @@ def _check_hp_mp_reconciliation(
     details: list[str] = []
 
     for unit in unmatched_players:
-        status = "FAIL"
-        details.append(
-            f"UnitStartData pid={unit.pid} has no matching battler in turn 0 ba"
-        )
+        if cfg.allow_unmatched_start_units:
+            status = _merge_status(status, "WARN")
+            details.append(
+                f"UnitStartData pid={unit.pid} has no matching battler in turn 0 ba (bench/undeployed)"
+            )
+        else:
+            status = "FAIL"
+            details.append(
+                f"UnitStartData pid={unit.pid} has no matching battler in turn 0 ba"
+            )
 
     turn0_by_uid = {b.uid: b for b in log_set.logs[0].ba}
     for uid, start_unit in matched_players.items():
@@ -166,6 +240,7 @@ def _check_hp_mp_reconciliation(
                 )
 
     unlogged_heal_uids: set[int] = set()
+    unlogged_mitigation_uids: set[int] = set()
     first_seen: dict[int, tuple[int, int]] = {}
     last_seen: dict[int, tuple[int, int]] = {}
     for t_idx, turn in enumerate(log_set.logs):
@@ -192,7 +267,9 @@ def _check_hp_mp_reconciliation(
             next_b = next_by_uid.get(prev_b.uid)
             if next_b is None:
                 continue
-            turn_dmg = dmg_by_target.get(prev_b.uid, 0)
+            turn_dmg = _effective_turn_damage(
+                prev_b.uid, dmg_by_target, turn_body_to_parts[t_idx]
+            )
             if next_b.hp > 0:
                 if next_b.hp > prev_b.hp:
                     unlogged_heal_uids.add(prev_b.uid)
@@ -209,11 +286,48 @@ def _check_hp_mp_reconciliation(
                             f"unlogged HP increase {prev_b.hp}->{next_b.hp}"
                         )
                 elif prev_b.hp - turn_dmg != next_b.hp:
-                    status = "FAIL"
-                    details.append(
-                        f"Turn {t_idx}->{t_idx + 1} uid={prev_b.uid}: "
-                        f"prev_hp({prev_b.hp}) - turn_dmg({turn_dmg}) != next_hp({next_b.hp})"
-                    )
+                    expected = prev_b.hp - turn_dmg
+                    surplus = next_b.hp - expected
+                    if surplus > 0:
+                        unlogged_mitigation_uids.add(prev_b.uid)
+                        if cfg.allow_unlogged_hp_mitigation:
+                            status = _merge_status(status, "WARN")
+                            details.append(
+                                f"Turn {t_idx}->{t_idx + 1} uid={prev_b.uid}: "
+                                f"unlogged HP mitigation/shield (prev_hp({prev_b.hp}) - turn_dmg({turn_dmg}) < next_hp({next_b.hp}))"
+                            )
+                        elif (
+                            cfg.unlogged_hp_drift_warn_limit > 0
+                            and surplus <= cfg.unlogged_hp_drift_warn_limit
+                        ):
+                            status = _merge_status(status, "WARN")
+                            details.append(
+                                f"Turn {t_idx}->{t_idx + 1} uid={prev_b.uid}: "
+                                f"prev_hp({prev_b.hp}) - turn_dmg({turn_dmg}) != next_hp({next_b.hp})"
+                            )
+                        else:
+                            status = "FAIL"
+                            details.append(
+                                f"Turn {t_idx}->{t_idx + 1} uid={prev_b.uid}: "
+                                f"prev_hp({prev_b.hp}) - turn_dmg({turn_dmg}) != next_hp({next_b.hp})"
+                            )
+                    else:
+                        drift = -surplus
+                        if (
+                            cfg.unlogged_hp_drift_warn_limit > 0
+                            and drift <= cfg.unlogged_hp_drift_warn_limit
+                        ):
+                            status = _merge_status(status, "WARN")
+                            details.append(
+                                f"Turn {t_idx}->{t_idx + 1} uid={prev_b.uid}: "
+                                f"prev_hp({prev_b.hp}) - turn_dmg({turn_dmg}) != next_hp({next_b.hp})"
+                            )
+                        else:
+                            status = "FAIL"
+                            details.append(
+                                f"Turn {t_idx}->{t_idx + 1} uid={prev_b.uid}: "
+                                f"prev_hp({prev_b.hp}) - turn_dmg({turn_dmg}) != next_hp({next_b.hp})"
+                            )
             else:
                 if prev_b.hp > 0 and prev_b.hp - turn_dmg > 0:
                     status = "FAIL"
@@ -224,20 +338,29 @@ def _check_hp_mp_reconciliation(
 
     for uid, (t_start, start_hp) in first_seen.items():
         t_end, end_hp = last_seen[uid]
-        cum_dmg = sum(
-            d.val
-            for t in range(t_start, t_end)
-            for d in log_set.logs[t].dam
-            if d.id2 == uid and d.val > 0
+        cum_dmg = _effective_cum_damage(
+            log_set, t_start, t_end, uid, turn_body_to_parts
         )
         if end_hp > 0:
             if start_hp - cum_dmg != end_hp:
-                if (
-                    end_hp > start_hp - cum_dmg
-                    and cfg.allow_unlogged_hp_heal
-                    and uid in unlogged_heal_uids
+                surplus = end_hp - (start_hp - cum_dmg)
+                if surplus > 0 and (
+                    (cfg.allow_unlogged_hp_heal and uid in unlogged_heal_uids)
+                    or (
+                        cfg.allow_unlogged_hp_mitigation
+                        and uid in unlogged_mitigation_uids
+                    )
                 ):
                     status = _merge_status(status, "WARN")
+                elif (
+                    cfg.unlogged_hp_drift_warn_limit > 0
+                    and abs(surplus) <= cfg.unlogged_hp_drift_warn_limit
+                ):
+                    status = _merge_status(status, "WARN")
+                    details.append(
+                        f"End-state uid={uid}: start_hp({start_hp}) - "
+                        f"cumulative_dmg({cum_dmg}) != end_hp({end_hp})"
+                    )
                 else:
                     status = "FAIL"
                     details.append(
@@ -258,6 +381,7 @@ def _check_hp_mp_reconciliation(
 def _check_per_round_monotonicity(
     log_set: BattleLogSet,
     cfg: ValidationConfig,
+    turn_body_to_parts: Sequence[Mapping[int, tuple[int, ...]]],
 ) -> InvariantResult:
     name = "per_round_monotonicity"
     if not log_set.logs:
@@ -303,10 +427,19 @@ def _check_per_round_monotonicity(
                     )
             else:
                 if next_b.hp < prev_b.hp:
-                    turn_dmg = dmg_by_target.get(prev_b.uid, 0)
+                    turn_dmg = _effective_turn_damage(
+                        prev_b.uid, dmg_by_target, turn_body_to_parts[t_idx]
+                    )
                     hp_drop = prev_b.hp - next_b.hp
                     if turn_dmg < hp_drop:
-                        status = "FAIL"
+                        drift = hp_drop - turn_dmg
+                        if (
+                            cfg.unlogged_hp_drift_warn_limit > 0
+                            and drift <= cfg.unlogged_hp_drift_warn_limit
+                        ):
+                            status = _merge_status(status, "WARN")
+                        else:
+                            status = "FAIL"
                         details.append(
                             f"Turn {t_idx}->{t_idx + 1} uid={prev_b.uid}: "
                             f"HP dropped by {hp_drop} with only {turn_dmg} logged damage"
@@ -339,6 +472,8 @@ def _check_per_round_monotonicity(
 def _check_uid_roster_stability(
     log_set: BattleLogSet,
     matched_players: dict[int, UnitStartData],
+    cfg: ValidationConfig,
+    turn_body_to_parts: Sequence[Mapping[int, tuple[int, ...]]],
 ) -> InvariantResult:
     name = "uid_roster_stability"
     if not log_set.logs:
@@ -373,11 +508,8 @@ def _check_uid_roster_stability(
                 first_positive_hp[b.uid] = (t_idx, b.hp)
             elif b.hp == 0 and b.uid in first_positive_hp:
                 t_first, start_hp = first_positive_hp[b.uid]
-                cum_dmg = sum(
-                    d.val
-                    for k in range(t_first, t_idx)
-                    for d in log_set.logs[k].dam
-                    if d.id2 == b.uid and d.val > 0
+                cum_dmg = _effective_cum_damage(
+                    log_set, t_first, t_idx, b.uid, turn_body_to_parts
                 )
                 if cum_dmg < start_hp:
                     status = "FAIL"
@@ -388,13 +520,33 @@ def _check_uid_roster_stability(
 
         if t_idx > 0:
             prev_turn = log_set.logs[t_idx - 1]
-            prev_uids = {b.uid for b in prev_turn.ba}
             if turn.w == prev_turn.w:
-                missing_mid_wave = sorted(prev_uids - seen_in_turn)
-                if missing_mid_wave:
+                prev_dmg: dict[int, int] = defaultdict(int)
+                for dmg in prev_turn.dam:
+                    if dmg.val > 0:
+                        prev_dmg[dmg.id2] += dmg.val
+                missing_dead: list[int] = []
+                missing_alive: list[int] = []
+                for pb in prev_turn.ba:
+                    if pb.uid in seen_in_turn:
+                        continue
+                    td = _effective_turn_damage(
+                        pb.uid, prev_dmg, turn_body_to_parts[t_idx - 1]
+                    )
+                    is_defeated = (pb.hp <= 0) or (pb.hp - td <= 0)
+                    if cfg.allow_dead_unit_removal and is_defeated:
+                        missing_dead.append(pb.uid)
+                    else:
+                        missing_alive.append(pb.uid)
+                if missing_dead:
+                    status = _merge_status(status, "WARN")
+                    details.append(
+                        f"Turn {t_idx} (wave {turn.w}): defeated units removed mid-wave {sorted(missing_dead)}"
+                    )
+                if missing_alive:
                     status = "FAIL"
                     details.append(
-                        f"Turn {t_idx} (wave {turn.w}): units vanished mid-wave {missing_mid_wave}"
+                        f"Turn {t_idx} (wave {turn.w}): units vanished mid-wave {sorted(missing_alive)}"
                     )
             else:
                 missing_players = sorted(player_uids - seen_in_turn)
@@ -672,11 +824,19 @@ def validate_battle_log(
     """Validate a ``BattleLogSet`` (and optional ``BattleLogEnvelope``) against all 7 invariants."""
     cfg = config or ValidationConfig()
     matched_players, unmatched_players = _match_start_units(log_set)
+    player_uids = set(matched_players.keys())
+    turn_body_to_parts: list[dict[int, tuple[int, ...]]] = (
+        [_build_body_to_parts_map(t, player_uids) for t in log_set.logs]
+        if cfg.pair_body_part_damage
+        else [{} for _ in log_set.logs]
+    )
 
     results = (
-        _check_hp_mp_reconciliation(log_set, matched_players, unmatched_players, cfg),
-        _check_per_round_monotonicity(log_set, cfg),
-        _check_uid_roster_stability(log_set, matched_players),
+        _check_hp_mp_reconciliation(
+            log_set, matched_players, unmatched_players, cfg, turn_body_to_parts
+        ),
+        _check_per_round_monotonicity(log_set, cfg, turn_body_to_parts),
+        _check_uid_roster_stability(log_set, matched_players, cfg, turn_body_to_parts),
         _check_sequential_round_wave_counters(log_set),
         _check_ego_stock_consistency(log_set, cfg),
         _check_plausibility_boundaries(log_set, matched_players, cfg),

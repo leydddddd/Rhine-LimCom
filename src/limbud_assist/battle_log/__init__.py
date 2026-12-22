@@ -51,6 +51,7 @@ from limbud_assist.battle_log.validator import (
     Severity,
     ValidationConfig,
     ValidationReport,
+    live_validation_config,
     validate_battle_log,
     validate_packet_sequence,
 )
@@ -87,6 +88,7 @@ __all__ = [
     "check_schema_anchors",
     "clamp_field",
     "get_transform_spec",
+    "live_validation_config",
     "make_damage_amplifier",
     "make_defense_modifier",
     "parse_battle_log_envelope",
