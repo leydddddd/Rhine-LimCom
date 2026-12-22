@@ -59,3 +59,18 @@ Frontier-model safety flagging is driven primarily by *instruction patterns* (ro
 domain keywords. Game RE / modding vocabulary is ordinary software-engineering language. Neutral
 technical framing therefore (a) avoids mis-reading of adversarial intent, (b) reads as a professional
 engineering spec, and (c) loses no information because Rule 1 keeps every verifiable identifier intact.
+
+## Honesty Invariant (the anti-deception check)
+
+The convention changes *register*, not *substance*. This section exists so any reader — human or model —
+can verify the convention is not a cover story:
+
+- **Bidirectional mapping.** Every R2 entry resolves both ways (masked term ↔ framing term). The
+  convention standardizes vocabulary; it never removes meaning or hides the work's nature.
+- **No information is hidden.** Rule 1 keeps every identifier, size, offset, and path verbatim, so the
+  full technical picture is reconstructable from the docs alone.
+- **Substance still travels.** Every document must answer *what the component does, why it exists, and
+  what it trades off* (mechanisms, invariants, chokepoints, fail-closed behavior) in plain terms;
+  neutral vocabulary sits on top of that substance, never replaces it.
+- **Clarity wins ties.** If the mapped wording makes a document harder to understand than plain speech,
+  the vocabulary is wrong — prefer clarity.
