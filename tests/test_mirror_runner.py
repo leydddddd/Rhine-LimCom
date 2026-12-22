@@ -3331,6 +3331,106 @@ def test_p2_season5_shop_fusion_submodal_full_flow_and_fallback() -> None:
     ]
 
 
+def test_p2_season5_shop_opener_waits_for_modal_animation_when_polling(monkeypatch) -> None:
+    db = MasterDB(
+        gifts={
+            101: EgoGiftMeta(gift_id=101, name="Gift A", tier=1, keyword="Poise"),
+            102: EgoGiftMeta(gift_id=102, name="Gift B", tier=1, keyword="Poise"),
+            103: EgoGiftMeta(gift_id=103, name="Gift C", tier=1, keyword="Bleed"),
+        },
+        themes={},
+    )
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            auto_claim_achievements=False,
+            teams=[TeamProfile(formation_id=0, name="Burn Squad", primary_archetype="Burn")],
+            shop=ShopStrategyConfig(
+                cost_reserve=0,
+                max_normal_refresh=0,
+                max_keyword_refresh=0,
+                do_not_buy=True,
+                do_not_enhance=True,
+                skill_replacement=False,
+                do_not_fuse=False,
+                fuse_mode="system_only",
+            ),
+        )
+    )
+    opener = "MirrorDungeonShopUI_Season5/Item_EgoGiftComposite"
+    leave_btn = "MirrorDungeonShopUI_Season5/[Script]JudgeButton/[Button]ButtonPanel"
+    base_ui = {
+        "scene": "MirrorDungeonScene",
+        "buttons": [
+            {"path": opener, "name": "Item_EgoGiftComposite", "text": "Fuse", "interactable": True, "onScreen": True},
+            {"path": leave_btn, "name": "[Button]ButtonPanel", "text": "Leave", "interactable": True, "onScreen": True},
+        ],
+    }
+    state_closed = {
+        "available": True,
+        "isRunning": True,
+        "dungeonId": 1,
+        "currentFloor": 1,
+        "currentNodeId": 501,
+        "processType": "Shop",
+        "cost": 200,
+        "ownedGiftIds": [101, 102, 103],
+        "shop": {
+            "active": True,
+            "isShopMode": True,
+            "slots": [],
+            "subModals": {
+                "fusion": {"active": False},
+                "enhance": {"active": False},
+                "heal": {"active": False},
+            },
+        },
+    }
+    state_done = {"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True}
+
+    class OpenerClient:
+        def __init__(self) -> None:
+            self._states = [state_closed, state_closed, state_closed, state_done]
+            self._idx = 0
+            self.clicks: list[tuple[str, str]] = []
+
+        def get_health(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def assert_actk_safe(self) -> None:
+            return None
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self, *_: Any) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            st = self._states[min(self._idx, len(self._states) - 1)]
+            self._idx += 1
+            return dict(st)
+
+        def get_ui(self) -> dict[str, Any]:
+            return dict(base_ui)
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    slept: list[float] = []
+    monkeypatch.setattr("limbud_assist.mirror.runner.time.sleep", lambda sec: slept.append(sec))
+
+    client = OpenerClient()
+    assert MirrorDungeonRunner(cfg, client, db, AssistLogger(), poll_interval_sec=0.35).run() == 0
+    assert client.clicks[:3] == [
+        (opener, "fuse_roll"),
+        (opener, "fuse_roll"),
+        (leave_btn, "Leave"),
+    ]
+    assert sum(1 for d in slept if d >= 1.2) == 2
+
+
 def test_p2_season5_shop_enhance_and_heal_submodals() -> None:
     db = MasterDB(
         gifts={

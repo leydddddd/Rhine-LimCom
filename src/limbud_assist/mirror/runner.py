@@ -2278,6 +2278,8 @@ class MirrorDungeonRunner:
                             f"Opening Season 5 sub-modal for '{action.kind}' (attempt {attempts + 1}/2): {opener_path}.",
                         )
                         self.client.click_button(path=opener_path, text=action.kind)
+                        if self.poll_interval_sec > 0.0:
+                            time.sleep(max(1.2, self.poll_interval_sec * 2.0))
                         return
                     if attempts >= 2:
                         self.logger.warning(
