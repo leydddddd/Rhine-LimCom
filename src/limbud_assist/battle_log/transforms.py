@@ -20,6 +20,8 @@ from limbud_assist.battle_log.schema import (
 from limbud_assist.battle_log.validator import (
     ValidationConfig,
     ValidationReport,
+    _build_body_to_parts_map,
+    _effective_turn_damage,
     _match_start_units,
     validate_battle_log,
 )
@@ -682,6 +684,7 @@ def reconcile_end_state(
 
     cfg = config or ValidationConfig()
     matched_players, _ = _match_start_units(log_set)
+    player_uids = set(matched_players.keys())
 
     new_turns: list[TurnLogSet] = []
     for t_idx, turn in enumerate(log_set.logs):
@@ -699,6 +702,11 @@ def reconcile_end_state(
 
         prev_turn = new_turns[t_idx - 1]
         prev_by_uid = {b.uid: b for b in prev_turn.ba}
+        body_to_parts = (
+            _build_body_to_parts_map(prev_turn, player_uids)
+            if cfg.pair_body_part_damage
+            else {}
+        )
         dmg_by_target: dict[int, int] = {}
         for dmg in prev_turn.dam:
             if dmg.val > 0:
@@ -712,7 +720,7 @@ def reconcile_end_state(
                 new_ba_list.append(b)
                 continue
 
-            turn_dmg = dmg_by_target.get(b.uid, 0)
+            turn_dmg = _effective_turn_damage(b.uid, dmg_by_target, body_to_parts)
             next_hp = 0 if prev_b.hp == 0 else max(0, prev_b.hp - turn_dmg)
             if prev_b.hp == 0:
                 lo_mp = max(cfg.min_mp, prev_b.mp - cfg.max_mp_delta_per_round)

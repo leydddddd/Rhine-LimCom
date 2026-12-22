@@ -24,6 +24,7 @@ from limbud_assist.battle_log import (
     build_transform,
     clamp_field,
     get_transform_spec,
+    live_validation_config,
     make_damage_amplifier,
     make_defense_modifier,
     parse_battle_log_envelope,
@@ -1105,3 +1106,121 @@ def test_transform_step_and_chain_validation_errors() -> None:
         TransformChain(["not_callable"])  # type: ignore[list-item]
     with pytest.raises(ValueError):
         TransformChain([], name="  ")
+
+
+# ---------------------------------------------------------------------------
+# 5. Body / Part HP Mirroring in reconcile_end_state (W6)
+# ---------------------------------------------------------------------------
+
+
+def test_reconcile_live_calibrated_sample_body_part_mirroring_and_strict_default() -> None:
+    fixture = Path(__file__).parent / "fixtures" / "battle_log" / "live_calibrated_sample.json"
+    env, log_set = parse_battle_log_envelope(fixture.read_text(encoding="utf-8"))
+
+    # Live config: make_damage_amplifier updates both part.hp and mirrored body.hp
+    cfg = live_validation_config()
+    step = make_damage_amplifier(factor=1.5, config=cfg)
+    amplified = step(log_set)
+
+    t1_by_uid = {b.uid: b for b in amplified.logs[1].ba}
+    t2_by_uid = {b.uid: b for b in amplified.logs[2].ba}
+    # Turn 0 part uid=11 damage 40 * 1.5 = 60 -> both body (uid=10) and part (uid=11) lose 60 HP
+    assert (200 - t1_by_uid[10].hp) == (100 - t1_by_uid[11].hp) == 60
+    assert t1_by_uid[10].hp == 140
+    assert t1_by_uid[11].hp == 40
+    # Turn 1 part uid=11 damage 160 * 1.5 = 240 -> both clamped to 0 HP on Turn 2
+    assert t2_by_uid[10].hp == 0
+    assert t2_by_uid[11].hp == 0
+
+    result = TransformChain([step], name="LiveAmpMirror").apply(
+        log_set, envelope=env, config=cfg
+    )
+    assert result.applied is True
+    assert result.report.passed is True
+    assert result.failed_invariants == ()
+    _assert_strict_ints_everywhere(result.log_set)
+
+    # Strict default ValidationConfig (pair_body_part_damage=False): body.hp left untouched by part damage
+    strict_reconciled = reconcile_end_state(log_set, config=ValidationConfig())
+    strict_t1 = {b.uid: b for b in strict_reconciled.logs[1].ba}
+    strict_t2 = {b.uid: b for b in strict_reconciled.logs[2].ba}
+    assert strict_t1[10].hp == 200
+    assert strict_t2[10].hp == 200
+    assert strict_t1[11].hp == 60
+    assert strict_t2[11].hp == 0
+
+
+def test_reconcile_and_defense_modifier_multipart_abnormality() -> None:
+    raw: dict[str, Any] = {
+        "v": 2,
+        "before": {
+            "t": 1,
+            "sid": 500201,
+            "egi": [{"id": 9001, "t": 1, "un": 0, "ul": 0}],
+            "egs": [1, 0, 0, 0, 0, 0, 0],
+            "un": [
+                {"pid": 10101, "l": 45, "sl": 4, "pn": 1, "hp": 200, "mp": 0, "egs": [{"id": 20101, "l": 4}]},
+            ],
+            "f": 101,
+        },
+        "logs": [
+            {
+                "w": 1,
+                "r": 1,
+                "ba": [
+                    {"uid": 1, "id": 10101, "hp": 200, "mp": 0, "bf": []},
+                    {"uid": 10, "id": 8001, "hp": 500, "mp": 0, "bf": []},
+                    {"uid": 11, "id": 800101, "hp": 200, "mp": 0, "bf": []},
+                    {"uid": 12, "id": 800102, "hp": 250, "mp": 0, "bf": []},
+                ],
+                "sk": [
+                    {"uid": 1, "aid": 1, "sid": 1010101, "ty": 1, "ta": 11, "i": 0, "aw": 0, "tc": 2},
+                    {"uid": 1, "aid": 2, "sid": 1010102, "ty": 1, "ta": 12, "i": 0, "aw": 0, "tc": 2},
+                ],
+                "egs": [1, 0, 0, 0, 0, 0, 0],
+                "dam": [
+                    {"id1": 1, "id2": 11, "aid": 1, "val": 60, "dst": 0, "bfk": 0},
+                    {"id1": 1, "id2": 12, "aid": 2, "val": 80, "dst": 0, "bfk": 0},
+                ],
+            },
+            {
+                "w": 1,
+                "r": 2,
+                "ba": [
+                    {"uid": 1, "id": 10101, "hp": 200, "mp": 5, "bf": []},
+                    # Stale HPs intentionally passed to verify reconcile_end_state re-derives them
+                    {"uid": 10, "id": 8001, "hp": 500, "mp": 0, "bf": []},
+                    {"uid": 11, "id": 800101, "hp": 200, "mp": 0, "bf": []},
+                    {"uid": 12, "id": 800102, "hp": 250, "mp": 0, "bf": []},
+                ],
+                "sk": [],
+                "egs": [1, 0, 0, 0, 0, 0, 0],
+                "dam": [],
+            },
+        ],
+    }
+    log_set = parse_battle_log_set(raw)
+    env = _make_envelope(raw)
+    cfg = ValidationConfig(pair_body_part_damage=True)
+
+    # 1. reconcile_end_state subtracts sum(parts) from body and per-part damage from each part
+    reconciled = reconcile_end_state(log_set, config=cfg)
+    t1_by_uid = {b.uid: b for b in reconciled.logs[1].ba}
+    assert t1_by_uid[10].hp == 500 - (60 + 80)  # 360
+    assert t1_by_uid[11].hp == 200 - 60          # 140
+    assert t1_by_uid[12].hp == 250 - 80          # 170
+    assert validate_battle_log(reconciled, envelope=env, config=cfg).passed is True
+
+    # 2. defense_modifier(hp_delta=20, target_scope="enemies_only") keeps body.hp synced with modified parts
+    def_step = make_defense_modifier(hp_delta=20, target_scope="enemies_only", config=cfg)
+    def_res = TransformChain([def_step], name="MultipartDefense").apply(
+        reconciled, envelope=env, config=cfg
+    )
+    assert def_res.applied is True
+    assert def_res.report.passed is True
+    def_t1_by_uid = {b.uid: b for b in def_res.log_set.logs[1].ba}
+    # Part 11 dmg: 60 -> 40; Part 12 dmg: 80 -> 60; Body 10 dmg: 40 + 60 = 100
+    assert def_t1_by_uid[11].hp == 200 - 40      # 160
+    assert def_t1_by_uid[12].hp == 250 - 60      # 190
+    assert def_t1_by_uid[10].hp == 500 - 100     # 400
+    _assert_strict_ints_everywhere(def_res.log_set)
