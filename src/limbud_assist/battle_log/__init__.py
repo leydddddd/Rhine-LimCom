@@ -1,7 +1,17 @@
-"""Offline read-only BattleLogSet schema parser and 7-invariant validator."""
+"""Offline read-only BattleLogSet schema parser, 7-invariant validator, and transforms."""
 
 from __future__ import annotations
 
+from limbud_assist.battle_log.registry import (
+    TRANSFORM_REGISTRY,
+    TransformSpec,
+    build_chain,
+    build_transform,
+    get_transform_spec,
+    make_damage_amplifier,
+    make_defense_modifier,
+    register_transform,
+)
 from limbud_assist.battle_log.schema import (
     SCHEMA_ANCHORS,
     BattleLogEnvelope,
@@ -21,6 +31,21 @@ from limbud_assist.battle_log.schema import (
     parse_battle_log_file,
     parse_battle_log_set,
 )
+from limbud_assist.battle_log.transforms import (
+    CANONICAL_INVARIANTS,
+    FieldContext,
+    FieldSelector,
+    Transform,
+    TransformChain,
+    TransformResult,
+    TransformStep,
+    clamp_field,
+    parse_selector,
+    reconcile_end_state,
+    redistribute,
+    scale_field,
+    shift_field,
+)
 from limbud_assist.battle_log.validator import (
     InvariantResult,
     Severity,
@@ -31,7 +56,9 @@ from limbud_assist.battle_log.validator import (
 )
 
 __all__ = [
+    "CANONICAL_INVARIANTS",
     "SCHEMA_ANCHORS",
+    "TRANSFORM_REGISTRY",
     "BattleLogEnvelope",
     "BattleLogParseError",
     "BattleLogSet",
@@ -41,17 +68,36 @@ __all__ = [
     "DamageLog",
     "EgoGiftLog",
     "EgoStartData",
+    "FieldContext",
+    "FieldSelector",
     "InvariantResult",
     "Severity",
     "SkillLog",
+    "Transform",
+    "TransformChain",
+    "TransformResult",
+    "TransformSpec",
+    "TransformStep",
     "TurnLogSet",
     "UnitStartData",
     "ValidationConfig",
     "ValidationReport",
+    "build_chain",
+    "build_transform",
     "check_schema_anchors",
+    "clamp_field",
+    "get_transform_spec",
+    "make_damage_amplifier",
+    "make_defense_modifier",
     "parse_battle_log_envelope",
     "parse_battle_log_file",
     "parse_battle_log_set",
+    "parse_selector",
+    "reconcile_end_state",
+    "redistribute",
+    "register_transform",
+    "scale_field",
+    "shift_field",
     "validate_battle_log",
     "validate_packet_sequence",
 ]
