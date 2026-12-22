@@ -335,7 +335,14 @@ def make_victory_normalizer(
     player_damage_shift: int = 0,
     config: ValidationConfig | None = None,
 ) -> Transform:
-    """Create a transform down-shifting incoming ally damage so deployed allies survive."""
+    """Create a transform down-shifting incoming ally damage so deployed allies survive.
+
+    Note: ``ReqPacket_Exit*`` reports win/loss separately from ``ReqPacket_BattleLog``
+    (e.g., ``ReqPacket_ExitMirrorDungeonMapNode.noderesult``,
+    ``ReqPacket_ExitStageBattle.iswin``), so ``victory_normalizer`` modifies only the
+    uploaded ``BattleLogSet`` trajectory and does NOT change the effective outcome sent by
+    ``ReqPacket_Exit*``.
+    """
     checked_min_ally_hp = _require_strict_int(min_ally_hp, label="min_ally_hp")
     if checked_min_ally_hp < 1:
         raise ValueError(
@@ -611,7 +618,7 @@ TRANSFORM_REGISTRY: dict[str, TransformSpec] = {
     ),
     "victory_normalizer": TransformSpec(
         name="victory_normalizer",
-        description="Down-shift incoming ally damage and reconcile HP/MP into plausibility bounds so deployed allies survive.",
+        description="Down-shift incoming ally damage and reconcile HP/MP into plausibility bounds so deployed allies survive. Note: ReqPacket_Exit* reports win/loss separately from ReqPacket_BattleLog (e.g., ReqPacket_ExitMirrorDungeonMapNode.noderesult, ReqPacket_ExitStageBattle.iswin), so victory_normalizer modifies only the uploaded BattleLogSet trajectory and does NOT change the effective outcome sent by ReqPacket_Exit*.",
         target_fields=("DamageLog.val", "BattlerModelLog.hp", "BattlerModelLog.mp"),
         preserved_invariants=CANONICAL_INVARIANTS,
         default_params=MappingProxyType(

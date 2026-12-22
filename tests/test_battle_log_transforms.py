@@ -1742,3 +1742,23 @@ def test_reconcile_and_defense_modifier_multipart_abnormality() -> None:
     assert def_t1_by_uid[12].hp == 250 - 60      # 190
     assert def_t1_by_uid[10].hp == 500 - 100     # 400
     _assert_strict_ints_everywhere(def_res.log_set)
+
+
+def test_registry_transform_metadata_and_caveats() -> None:
+    victory_spec = get_transform_spec("victory_normalizer")
+    victory_doc = make_victory_normalizer.__doc__ or ""
+    for text in (victory_spec.description, victory_doc):
+        assert "ReqPacket_Exit*" in text
+        assert "noderesult" in text
+        assert "iswin" in text
+        assert "does NOT change the effective outcome" in text
+
+    buff_spec = get_transform_spec("buff_duration_scaling")
+    assert buff_spec.target_fields == ("BuffLog.va",)
+    assert "il2cpp.cs:159174-159184" in buff_spec.description
+    assert "no separate duration" in buff_spec.description
+
+    ego_spec = get_transform_spec("ego_stock_refill")
+    assert ego_spec.target_fields == ("BeforeStartLog.egs", "TurnLogSet.egs")
+    assert "not EgoGiftLog" in ego_spec.description
+    assert "il2cpp.cs:327799-327813" in ego_spec.description

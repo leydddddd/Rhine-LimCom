@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -24,7 +25,97 @@ DEFAULT_PROCESS_NAME = "LimbusCompany.exe"
 VALID_DELIVERY_MODES = ("manual_map", "standard")
 BATTLE_LOG_CONFIG_ROUTE = "/battle/log/config"
 BATTLE_LOG_DIAGNOSTICS_ROUTE = "/battle/log/diagnostics"
+BATTLE_SKIP_CONFIG_ROUTE = "/battle/skip/config"
+BATTLE_SKIP_STATUS_ROUTE = "/battle/skip/status"
+BATTLE_SKIP_HARD_MAX_TIMESCALE = 2.0
 _UNSUPPORTED_HTTP_CODES = (404, 405, 501)
+
+
+def _require_strict_bool(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a bool, got {value!r}")
+    return value
+
+
+def _require_finite_timescale(
+    value: Any,
+    name: str,
+    *,
+    min_value: float,
+    max_value: float,
+) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed < min_value or parsed > max_value:
+        raise ValueError(
+            f"{name} must be in [{min_value}, {max_value}], got {value!r}"
+        )
+    return parsed
+
+
+@dataclass
+class BattleSkipConfig:
+    """Configuration for bounded native battle-skip time acceleration."""
+
+    enabled: bool = False
+    target_timescale: float = 2.0
+    max_timescale: float = 2.0
+    require_in_battle: bool = True
+    fail_closed_on_drift: bool = True
+    fail_closed_on_detector_flag: bool = True
+    respect_pause_and_slowmo: bool = True
+
+    def __post_init__(self) -> None:
+        self.enabled = _require_strict_bool(self.enabled, "enabled")
+        self.require_in_battle = _require_strict_bool(
+            self.require_in_battle, "require_in_battle"
+        )
+        self.fail_closed_on_drift = _require_strict_bool(
+            self.fail_closed_on_drift, "fail_closed_on_drift"
+        )
+        self.fail_closed_on_detector_flag = _require_strict_bool(
+            self.fail_closed_on_detector_flag, "fail_closed_on_detector_flag"
+        )
+        self.respect_pause_and_slowmo = _require_strict_bool(
+            self.respect_pause_and_slowmo, "respect_pause_and_slowmo"
+        )
+        self.max_timescale = _require_finite_timescale(
+            self.max_timescale,
+            "max_timescale",
+            min_value=1.0,
+            max_value=BATTLE_SKIP_HARD_MAX_TIMESCALE,
+        )
+        self.target_timescale = _require_finite_timescale(
+            self.target_timescale,
+            "target_timescale",
+            min_value=1.0,
+            max_value=self.max_timescale,
+        )
+
+
+@dataclass(frozen=True)
+class BattleSkipConfigPushResult:
+    """Outcome of pushing BattleSkipConfig to the native bridge."""
+
+    ok: bool
+    status: str
+    config: dict[str, Any] | None
+    decision: dict[str, Any] | None
+    message: str
+
+
+@dataclass(frozen=True)
+class BattleSkipStatusResult:
+    """Outcome of fetching battle-skip status from the native bridge."""
+
+    ok: bool
+    status: str
+    config: dict[str, Any] | None
+    decision: dict[str, Any] | None
+    active_timescale: float | None
+    deferred_mode: str
+    message: str
 
 
 @dataclass(frozen=True)
@@ -676,4 +767,196 @@ def get_battle_log_diagnostics(
         config=cfg,
         records=records,
         message="Battle log diagnostics fetched.",
+    )
+
+
+def battle_skip_config_to_payload(cfg: BattleSkipConfig) -> dict[str, Any]:
+    """Serialize a ``BattleSkipConfig`` into a fresh JSON-ready dict."""
+    if not isinstance(cfg, BattleSkipConfig):
+        raise TypeError(f"Expected BattleSkipConfig, got {type(cfg).__name__}")
+    return {
+        "enabled": bool(cfg.enabled),
+        "target_timescale": float(cfg.target_timescale),
+        "max_timescale": float(cfg.max_timescale),
+        "require_in_battle": bool(cfg.require_in_battle),
+        "fail_closed_on_drift": bool(cfg.fail_closed_on_drift),
+        "fail_closed_on_detector_flag": bool(cfg.fail_closed_on_detector_flag),
+        "respect_pause_and_slowmo": bool(cfg.respect_pause_and_slowmo),
+    }
+
+
+def set_battle_skip_config(
+    cfg: BattleSkipConfig,
+    *,
+    bridge_url: str = DEFAULT_BRIDGE_URL,
+    timeout_sec: float = 3.0,
+) -> BattleSkipConfigPushResult:
+    """Push ``BattleSkipConfig`` to ``POST {bridge_url}/battle/skip/config``."""
+    payload_dict = battle_skip_config_to_payload(cfg)
+    base = (bridge_url or DEFAULT_BRIDGE_URL).rstrip("/")
+    url = f"{base}{BATTLE_SKIP_CONFIG_ROUTE}"
+    outcome, code, payload, err_bytes, detail_msg = _request_json_object(
+        url,
+        method="POST",
+        body_bytes=json.dumps(payload_dict).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        timeout_sec=timeout_sec,
+    )
+
+    if outcome == "unsupported":
+        return BattleSkipConfigPushResult(
+            ok=False,
+            status="unsupported",
+            config=None,
+            decision=None,
+            message=f"Battle skip config route unsupported by attached bridge (HTTP {code}).",
+        )
+    if outcome == "http_error":
+        if code == 400:
+            detail = ""
+            if err_bytes:
+                try:
+                    err_payload = json.loads(err_bytes.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    err_payload = None
+                if isinstance(err_payload, dict) and err_payload.get("detail") is not None:
+                    detail = str(err_payload["detail"])
+            msg = (
+                f"Invalid battle skip config (HTTP 400): {detail}"
+                if detail
+                else "Invalid battle skip config (HTTP 400)."
+            )
+            return BattleSkipConfigPushResult(
+                ok=False,
+                status="bad_request",
+                config=None,
+                decision=None,
+                message=msg,
+            )
+        return BattleSkipConfigPushResult(
+            ok=False,
+            status="error",
+            config=None,
+            decision=None,
+            message=f"Battle skip config push failed (HTTP {code}).",
+        )
+    if outcome == "unreachable":
+        return BattleSkipConfigPushResult(
+            ok=False,
+            status="unreachable",
+            config=None,
+            decision=None,
+            message=f"Native bridge unreachable at {url}: {detail_msg}",
+        )
+    if outcome != "ok" or payload is None:
+        return BattleSkipConfigPushResult(
+            ok=False,
+            status="error",
+            config=None,
+            decision=None,
+            message=f"Invalid battle skip config response from {url}: {detail_msg}",
+        )
+
+    raw_cfg = payload.get("config")
+    resp_cfg = raw_cfg if isinstance(raw_cfg, dict) else None
+    raw_decision = payload.get("decision")
+    decision = raw_decision if isinstance(raw_decision, dict) else None
+    return BattleSkipConfigPushResult(
+        ok=True,
+        status="ok",
+        config=resp_cfg,
+        decision=decision,
+        message="Battle skip config pushed.",
+    )
+
+
+def get_battle_skip_status(
+    *,
+    bridge_url: str = DEFAULT_BRIDGE_URL,
+    timeout_sec: float = 3.0,
+) -> BattleSkipStatusResult:
+    """Fetch battle-skip status from ``GET {bridge_url}/battle/skip/status``."""
+    base = (bridge_url or DEFAULT_BRIDGE_URL).rstrip("/")
+    url = f"{base}{BATTLE_SKIP_STATUS_ROUTE}"
+    outcome, code, payload, _err_bytes, detail_msg = _request_json_object(
+        url,
+        method="GET",
+        body_bytes=None,
+        headers={"Accept": "application/json"},
+        timeout_sec=timeout_sec,
+    )
+
+    if outcome == "unsupported":
+        return BattleSkipStatusResult(
+            ok=False,
+            status="unsupported",
+            config=None,
+            decision=None,
+            active_timescale=None,
+            deferred_mode="",
+            message=f"Battle skip status route unsupported by attached bridge (HTTP {code}).",
+        )
+    if outcome == "http_error":
+        return BattleSkipStatusResult(
+            ok=False,
+            status="error",
+            config=None,
+            decision=None,
+            active_timescale=None,
+            deferred_mode="",
+            message=f"Battle skip status fetch failed (HTTP {code}).",
+        )
+    if outcome == "unreachable":
+        return BattleSkipStatusResult(
+            ok=False,
+            status="unreachable",
+            config=None,
+            decision=None,
+            active_timescale=None,
+            deferred_mode="",
+            message=f"Native bridge unreachable at {url}: {detail_msg}",
+        )
+    if outcome != "ok" or payload is None:
+        return BattleSkipStatusResult(
+            ok=False,
+            status="error",
+            config=None,
+            decision=None,
+            active_timescale=None,
+            deferred_mode="",
+            message=f"Invalid battle skip status response from {url}: {detail_msg}",
+        )
+
+    raw_cfg = payload.get("config")
+    resp_cfg = raw_cfg if isinstance(raw_cfg, dict) else None
+    raw_decision = payload.get("decision")
+    decision = raw_decision if isinstance(raw_decision, dict) else None
+    raw_active = payload.get("activeTimescale")
+    if raw_active is None and "active_timescale" in payload:
+        raw_active = payload.get("active_timescale")
+    if (
+        not isinstance(raw_active, bool)
+        and isinstance(raw_active, (int, float))
+        and math.isfinite(float(raw_active))
+    ):
+        active_timescale: float | None = float(raw_active)
+    else:
+        active_timescale = None
+
+    raw_deferred = payload.get("deferredMode")
+    if raw_deferred is None and "deferred_mode" in payload:
+        raw_deferred = payload.get("deferred_mode")
+    deferred_mode = str(raw_deferred) if isinstance(raw_deferred, str) else ""
+
+    return BattleSkipStatusResult(
+        ok=True,
+        status="ok",
+        config=resp_cfg,
+        decision=decision,
+        active_timescale=active_timescale,
+        deferred_mode=deferred_mode,
+        message="Battle skip status fetched.",
     )
