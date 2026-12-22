@@ -529,6 +529,123 @@ def evaluate_clash_guard(battle_state: dict[str, Any], mode: str) -> dict[str, A
     return {"action": "none", "sinner_ids": [], "reason": f"Unsupported clash guard mode: {mode}"}
 
 
+def _is_ally_alive(ally: dict[str, Any]) -> bool:
+    if bool(ally.get("isDead") or ally.get("is_dead")):
+        return False
+    hp = ally.get("hp")
+    if hp is not None and not isinstance(hp, bool):
+        try:
+            if float(hp) <= 0.0:
+                return False
+        except (TypeError, ValueError):
+            pass
+    return True
+
+
+def _pick_best_awaken_ego_id(ally: dict[str, Any]) -> int | None:
+    egos = ally.get("egos")
+    if not isinstance(egos, list) or not egos:
+        return None
+    best_id: int | None = None
+    best_key: tuple[int, int] = (-1, -1)
+    for ego in egos:
+        if not isinstance(ego, dict):
+            continue
+        can_awaken = ego.get("canEquipAwaken", ego.get("can_equip_awaken", False))
+        if can_awaken is not True:
+            continue
+        ego_id = _extract_int(ego, "egoId", "ego_id", "id", default=0)
+        if ego_id <= 0:
+            continue
+        is_default = bool(ego.get("isDefault", ego.get("is_default", False)))
+        key = (0 if is_default else 1, ego_id)
+        if key > best_key:
+            best_key = key
+            best_id = ego_id
+    return best_id
+
+
+def evaluate_ego_policy(
+    battle_state: dict[str, Any],
+    policy: str,
+    *,
+    is_boss: bool = False,
+) -> list[dict[str, Any]]:
+    """Evaluate automated Awakening EGO actions (never selects Overclock automatically)."""
+    mode = str(policy or "off").strip().lower()
+    if mode not in ("boss_turn1", "clash_rescue", "both"):
+        return []
+
+    raw_allies = battle_state.get("allies")
+    if not isinstance(raw_allies, list) or not raw_allies:
+        return []
+
+    alive_allies: list[tuple[int, dict[str, Any]]] = []
+    ally_by_sinner: dict[int, dict[str, Any]] = {}
+    for ally in raw_allies:
+        if not isinstance(ally, dict) or not _is_ally_alive(ally):
+            continue
+        sid = _extract_int(ally, "sinnerId", "sinner_id", "characterId", "character_id", "unitId", "unit_id", "id", default=0)
+        if sid <= 0:
+            continue
+        alive_allies.append((sid, ally))
+        ally_by_sinner.setdefault(sid, ally)
+
+    if not alive_allies:
+        return []
+
+    actions: list[dict[str, Any]] = []
+    seen_sinners: set[int] = set()
+
+    if mode in ("clash_rescue", "both"):
+        guard = evaluate_clash_guard(battle_state, "defend_hopeless")
+        for sid in guard.get("sinner_ids", ()):
+            ally = ally_by_sinner.get(sid)
+            if ally is None or sid in seen_sinners:
+                continue
+            ego_id = _pick_best_awaken_ego_id(ally)
+            if ego_id is not None:
+                actions.append(
+                    {
+                        "action": "ego",
+                        "sinner_id": sid,
+                        "ego_id": ego_id,
+                        "reason": f"Clash rescue Awakening EGO #{ego_id} for threatened sinner {sid}",
+                    }
+                )
+                seen_sinners.add(sid)
+
+    if mode in ("boss_turn1", "both"):
+        b_round = _extract_int(battle_state, "round", "roundNumber", "round_number", default=0)
+        if is_boss and b_round == 1:
+            ready_candidates: list[tuple[float, int, int, int]] = []
+            for idx, (sid, ally) in enumerate(alive_allies):
+                ego_id = _pick_best_awaken_ego_id(ally)
+                if ego_id is None:
+                    continue
+                mp_raw = ally.get("mp", 0)
+                try:
+                    mp_val = float(mp_raw) if not isinstance(mp_raw, bool) and mp_raw is not None else 0.0
+                except (TypeError, ValueError):
+                    mp_val = 0.0
+                ready_candidates.append((mp_val, -idx, sid, ego_id))
+            if ready_candidates:
+                ready_candidates.sort(reverse=True)
+                _, _, best_sid, best_ego_id = ready_candidates[0]
+                if best_sid not in seen_sinners:
+                    actions.append(
+                        {
+                            "action": "ego",
+                            "sinner_id": best_sid,
+                            "ego_id": best_ego_id,
+                            "reason": f"Boss turn-1 Awakening EGO #{best_ego_id} for sinner {best_sid}",
+                        }
+                    )
+                    seen_sinners.add(best_sid)
+
+    return actions
+
+
 @dataclass(frozen=True)
 class ExitRewardDecision:
     """Decision for MirrorDungeonRewardPopup when exiting a Mirror Dungeon run."""

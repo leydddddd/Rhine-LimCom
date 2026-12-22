@@ -23,6 +23,7 @@ def test_default_config_enforces_lunacy_and_floor_safety() -> None:
     assert cfg.enkephalin.allow_enkephalin_box is False
     assert cfg.mirror.floor_3_exit is False
     assert cfg.mirror.clash_guard == "off"
+    assert cfg.mirror.ego_policy == "off"
     assert cfg.mirror.avoid_white_gossypium is True
     assert cfg.mirror.shop.fuse_mode == "system_only"
     assert len(cfg.mirror.teams) == 1
@@ -44,6 +45,7 @@ def test_load_config_sanitizes_corrupt_and_unsafe_values(tmp_path: Path) -> None
                 },
                 "mirror": {
                     "clash_guard": "ego_cheat",
+                    "ego_policy": "overclock_yolo",
                     "difficulty": "nightmare",
                     "weekly_bonus_mode": "always",
                     "floor5_event_pack_mode": "yolo",
@@ -69,6 +71,7 @@ def test_load_config_sanitizes_corrupt_and_unsafe_values(tmp_path: Path) -> None
     assert cfg.enkephalin.max_modules_per_run == 0
     assert cfg.enkephalin.box_min_modules == 0
     assert cfg.mirror.clash_guard == "off"
+    assert cfg.mirror.ego_policy == "off"
     assert cfg.mirror.difficulty == "normal"
     assert cfg.mirror.weekly_bonus_mode == "auto"
     assert cfg.mirror.floor5_event_pack_mode == "neutral"
@@ -109,6 +112,7 @@ def test_save_and_reload_roundtrip_and_logger_source_tags(tmp_path: Path) -> Non
     cfg = AppConfig()
     cfg.mirror.run_count = 3
     cfg.mirror.difficulty = "hard"
+    cfg.mirror.ego_policy = "both"
     cfg.mirror.teams[0].primary_archetype = "Bleed"
     cfg.mirror.teams[0].sinner_order = [1, 2, 3, 4, 5, 6]
     p = tmp_path / "config.yaml"
@@ -116,6 +120,7 @@ def test_save_and_reload_roundtrip_and_logger_source_tags(tmp_path: Path) -> Non
     reloaded = load_config(p)
     assert reloaded.mirror.run_count == 3
     assert reloaded.mirror.difficulty == "hard"
+    assert reloaded.mirror.ego_policy == "both"
     assert reloaded.mirror.teams[0].primary_archetype == "Bleed"
     assert reloaded.mirror.teams[0].sinner_order == [1, 2, 3, 4, 5, 6]
 

@@ -1245,10 +1245,430 @@ internal sealed class MirrorService
                 writer.WriteStartArray("slots");
                 writer.WriteEndArray();
             }
+
+            WriteShopSubModals(writer, shopUi);
         }
         catch (Exception ex)
         {
             writer.WriteBoolean("active", false);
+            writer.WriteString("error", ex.Message);
+        }
+        finally
+        {
+            writer.WriteEndObject();
+        }
+    }
+
+    private static string GetUnityButtonPath(global::UIButton? btn)
+    {
+        try
+        {
+            return UnityLookup.IsUnityAlive(btn)
+                ? UnityLookup.GetHierarchyPath(btn!.transform)
+                : string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private static bool IsComponentActiveInHierarchy(UnityEngine.Component? comp)
+    {
+        try
+        {
+            return UnityLookup.IsUnityAlive(comp) &&
+                   UnityLookup.IsUnityAlive(comp!.gameObject) &&
+                   comp.gameObject.activeInHierarchy;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static int TryReadGiftStaticId(global::EGOGiftStaticData? data)
+    {
+        if (data == null)
+        {
+            return 0;
+        }
+
+        try
+        {
+            return data.ID;
+        }
+        catch
+        {
+            var idObj = UnityLookup.TryGetMember(data, "ID") ?? UnityLookup.TryGetMember(data, "id");
+            return idObj is int i ? i : 0;
+        }
+    }
+
+    private static void WriteShopSubModals(Utf8JsonWriter writer, MirrorDungeonShopUIController? shopUi)
+    {
+        writer.WriteStartObject("subModals");
+        try
+        {
+            WriteShopFusionSubModal(writer);
+            WriteShopEnhanceSubModal(writer, shopUi);
+            WriteShopHealSubModal(writer, shopUi);
+        }
+        finally
+        {
+            writer.WriteEndObject();
+        }
+    }
+
+    private static void WriteShopFusionSubModal(Utf8JsonWriter writer)
+    {
+        writer.WriteStartObject("fusion");
+        try
+        {
+            global::EGOGift.EgoGiftCombinePanelUIForMirror4? combineMirror4 = null;
+            var mirror4Active = false;
+            try
+            {
+                combineMirror4 = UnityLookup.FindAny<global::EGOGift.EgoGiftCombinePanelUIForMirror4>();
+                mirror4Active = IsComponentActiveInHierarchy(combineMirror4);
+            }
+            catch
+            {
+            }
+
+            global::EGOGift.EgoGiftCombinePanelUI? combinePanel = mirror4Active ? combineMirror4 : null;
+            var combineActive = mirror4Active;
+            if (!combineActive)
+            {
+                try
+                {
+                    combinePanel = UnityLookup.FindAny<global::EGOGift.EgoGiftCombinePanelUI>();
+                    combineActive = IsComponentActiveInHierarchy(combinePanel);
+                }
+                catch
+                {
+                }
+            }
+
+            writer.WriteBoolean("active", combineActive);
+            if (!combineActive || !UnityLookup.IsUnityAlive(combinePanel))
+            {
+                writer.WriteBoolean("confirmActive", false);
+                writer.WriteString("confirmOkButtonPath", string.Empty);
+                writer.WriteString("confirmCloseButtonPath", string.Empty);
+                writer.WriteBoolean("keywordSelectActive", false);
+                writer.WriteString("keywordOkButtonPath", string.Empty);
+                writer.WriteString("keywordSelectButtonPath", string.Empty);
+                writer.WriteString("selectedKeyword", string.Empty);
+                writer.WriteString("combineButtonPath", string.Empty);
+                writer.WriteString("closeButtonPath", string.Empty);
+                writer.WriteStartArray("ownedSlots");
+                writer.WriteEndArray();
+                return;
+            }
+
+            var confirmActive = false;
+            var confirmOkPath = string.Empty;
+            var confirmClosePath = string.Empty;
+            try
+            {
+                var confirmUi = combinePanel!._confirmUI;
+                confirmActive = IsComponentActiveInHierarchy(confirmUi);
+                if (confirmActive && UnityLookup.IsUnityAlive(confirmUi))
+                {
+                    confirmOkPath = GetUnityButtonPath(confirmUi!.btn_ok);
+                    confirmClosePath = GetUnityButtonPath(confirmUi.btn_close);
+                }
+            }
+            catch
+            {
+            }
+
+            var kwActive = false;
+            var kwOkPath = string.Empty;
+            var kwSelectBtnPath = string.Empty;
+            var selectedKeyword = string.Empty;
+            if (mirror4Active && UnityLookup.IsUnityAlive(combineMirror4))
+            {
+                try { kwSelectBtnPath = GetUnityButtonPath(combineMirror4!.btn_keywordSelect); } catch { }
+                try { selectedKeyword = combineMirror4!._keyword.ToString(); } catch { }
+                try
+                {
+                    var kwUi = combineMirror4!._keywordSelectUI;
+                    kwActive = IsComponentActiveInHierarchy(kwUi);
+                    if (kwActive && UnityLookup.IsUnityAlive(kwUi))
+                    {
+                        kwOkPath = GetUnityButtonPath(kwUi!.btn_ok);
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            var combineBtnPath = string.Empty;
+            var closeBtnPath = string.Empty;
+            try { combineBtnPath = GetUnityButtonPath(combinePanel!.btn_combine); } catch { }
+            try { closeBtnPath = GetUnityButtonPath(combinePanel!.btn_close); } catch { }
+
+            writer.WriteBoolean("confirmActive", confirmActive);
+            writer.WriteString("confirmOkButtonPath", confirmOkPath);
+            writer.WriteString("confirmCloseButtonPath", confirmClosePath);
+            writer.WriteBoolean("keywordSelectActive", kwActive);
+            writer.WriteString("keywordOkButtonPath", kwOkPath);
+            writer.WriteString("keywordSelectButtonPath", kwSelectBtnPath);
+            writer.WriteString("selectedKeyword", selectedKeyword);
+            writer.WriteString("combineButtonPath", combineBtnPath);
+            writer.WriteString("closeButtonPath", closeBtnPath);
+
+            writer.WriteStartArray("ownedSlots");
+            try
+            {
+                var ownedSlots = combinePanel!._ownedSlotList;
+                if (ownedSlots != null)
+                {
+                    for (var i = 0; i < ownedSlots.Count; i++)
+                    {
+                        var slot = ownedSlots[i];
+                        if (!IsComponentActiveInHierarchy(slot))
+                        {
+                            continue;
+                        }
+
+                        var giftId = 0;
+                        var isSelected = false;
+                        var allowCombine = true;
+                        var buttonPath = string.Empty;
+                        try
+                        {
+                            try { giftId = TryReadGiftStaticId(slot!.Data); } catch { }
+                            if (giftId <= 0)
+                            {
+                                var uiData = UnityLookup.TryGetMember(slot, "_uiData");
+                                var dataObj = UnityLookup.TryGetMember(uiData, "data");
+                                var idObj = UnityLookup.TryGetMember(dataObj, "ID") ?? UnityLookup.TryGetMember(dataObj, "id");
+                                if (idObj is int parsedId)
+                                {
+                                    giftId = parsedId;
+                                }
+                            }
+
+                            if (giftId <= 0)
+                            {
+                                continue;
+                            }
+
+                            try { isSelected = slot!.IsSelected(); } catch { }
+                            try { allowCombine = slot!.AllowCombine; } catch { }
+                            buttonPath = UnityLookup.GetHierarchyPath(slot!.transform);
+                        }
+                        catch
+                        {
+                            continue;
+                        }
+
+                        writer.WriteStartObject();
+                        writer.WriteNumber("giftId", giftId);
+                        writer.WriteBoolean("isSelected", isSelected);
+                        writer.WriteBoolean("allowCombine", allowCombine);
+                        writer.WriteString("buttonPath", buttonPath);
+                        writer.WriteEndObject();
+                    }
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                writer.WriteEndArray();
+            }
+        }
+        catch (Exception ex)
+        {
+            writer.WriteBoolean("active", false);
+            writer.WriteString("error", ex.Message);
+        }
+        finally
+        {
+            writer.WriteEndObject();
+        }
+    }
+
+    private static void WriteShopEnhanceSubModal(Utf8JsonWriter writer, MirrorDungeonShopUIController? shopUi)
+    {
+        writer.WriteStartObject("enhance");
+        try
+        {
+            global::EGOGift.EgoGiftUpgradePanelUI? upgradePanel = null;
+            if (UnityLookup.IsUnityAlive(shopUi))
+            {
+                try { upgradePanel = shopUi!._egoGiftUpgradeUI; } catch { }
+            }
+
+            if (!UnityLookup.IsUnityAlive(upgradePanel))
+            {
+                try { upgradePanel = UnityLookup.FindAny<global::EGOGift.EgoGiftUpgradePanelUI>(); } catch { }
+            }
+
+            var active = IsComponentActiveInHierarchy(upgradePanel);
+            writer.WriteBoolean("active", active);
+            if (!active || !UnityLookup.IsUnityAlive(upgradePanel))
+            {
+                writer.WriteBoolean("confirmActive", false);
+                writer.WriteString("confirmOkButtonPath", string.Empty);
+                writer.WriteString("confirmCloseButtonPath", string.Empty);
+                writer.WriteString("upgradeButtonPath", string.Empty);
+                writer.WriteString("closeButtonPath", string.Empty);
+                writer.WriteNumber("selectedGiftId", 0);
+                writer.WriteStartArray("slots");
+                writer.WriteEndArray();
+                return;
+            }
+
+            var confirmActive = false;
+            var confirmOkPath = string.Empty;
+            var confirmClosePath = string.Empty;
+            try
+            {
+                var confirmUi = upgradePanel!._confirmUI;
+                confirmActive = IsComponentActiveInHierarchy(confirmUi);
+                if (confirmActive && UnityLookup.IsUnityAlive(confirmUi))
+                {
+                    confirmOkPath = GetUnityButtonPath(confirmUi!.btn_ok);
+                    confirmClosePath = GetUnityButtonPath(confirmUi.btn_close);
+                }
+            }
+            catch
+            {
+            }
+
+            var upgradeBtnPath = string.Empty;
+            var closeBtnPath = string.Empty;
+            var selectedGiftId = 0;
+            try { upgradeBtnPath = GetUnityButtonPath(upgradePanel!.btn_upgrade); } catch { }
+            try { closeBtnPath = GetUnityButtonPath(upgradePanel!.btn_close); } catch { }
+            try { selectedGiftId = upgradePanel!._currentSelectingEgoGiftId; } catch { }
+
+            writer.WriteBoolean("confirmActive", confirmActive);
+            writer.WriteString("confirmOkButtonPath", confirmOkPath);
+            writer.WriteString("confirmCloseButtonPath", confirmClosePath);
+            writer.WriteString("upgradeButtonPath", upgradeBtnPath);
+            writer.WriteString("closeButtonPath", closeBtnPath);
+            writer.WriteNumber("selectedGiftId", selectedGiftId);
+
+            writer.WriteStartArray("slots");
+            try
+            {
+                var slots = upgradePanel!._slotList;
+                if (slots != null)
+                {
+                    for (var i = 0; i < slots.Count; i++)
+                    {
+                        var slot = slots[i];
+                        if (!IsComponentActiveInHierarchy(slot))
+                        {
+                            continue;
+                        }
+
+                        var giftId = 0;
+                        var upgradeLevel = 0;
+                        var buttonPath = string.Empty;
+                        try
+                        {
+                            var data = slot!.Data;
+                            if (data == null)
+                            {
+                                continue;
+                            }
+
+                            giftId = TryReadGiftStaticId(data);
+                            if (giftId <= 0)
+                            {
+                                continue;
+                            }
+
+                            try { upgradeLevel = slot.UpgradeLevel; } catch { }
+                            buttonPath = UnityLookup.GetHierarchyPath(slot.transform);
+                        }
+                        catch
+                        {
+                            continue;
+                        }
+
+                        writer.WriteStartObject();
+                        writer.WriteNumber("giftId", giftId);
+                        writer.WriteNumber("upgradeLevel", upgradeLevel);
+                        writer.WriteString("buttonPath", buttonPath);
+                        writer.WriteEndObject();
+                    }
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                writer.WriteEndArray();
+            }
+        }
+        catch (Exception ex)
+        {
+            writer.WriteBoolean("active", false);
+            writer.WriteString("error", ex.Message);
+        }
+        finally
+        {
+            writer.WriteEndObject();
+        }
+    }
+
+    private static void WriteShopHealSubModal(Utf8JsonWriter writer, MirrorDungeonShopUIController? shopUi)
+    {
+        writer.WriteStartObject("heal");
+        try
+        {
+            var active = false;
+            var personalitySelectActive = false;
+            var confirmButtonPath = string.Empty;
+
+            if (UnityLookup.IsUnityAlive(shopUi))
+            {
+                var bgActive = false;
+                var mgrActive = false;
+                try { bgActive = IsComponentActiveInHierarchy(shopUi!.img_healBackground); } catch { }
+                try { mgrActive = IsComponentActiveInHierarchy(shopUi!._personalityChoiceManager); } catch { }
+                active = bgActive || mgrActive;
+
+                if (active)
+                {
+                    try { personalitySelectActive = IsComponentActiveInHierarchy(shopUi!._personalityChoiceButtonManager); } catch { }
+                    try
+                    {
+                        var mainBtn = shopUi!.btn_main;
+                        if (UnityLookup.IsUnityAlive(mainBtn))
+                        {
+                            var innerPath = GetUnityButtonPath(mainBtn!.btn_confirm);
+                            confirmButtonPath = !string.IsNullOrEmpty(innerPath)
+                                ? innerPath
+                                : UnityLookup.GetHierarchyPath(mainBtn.transform);
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+
+            writer.WriteBoolean("active", active);
+            writer.WriteBoolean("personalitySelectActive", personalitySelectActive);
+            writer.WriteString("confirmButtonPath", confirmButtonPath);
+        }
+        catch (Exception ex)
+        {
+            writer.WriteBoolean("active", false);
+            writer.WriteBoolean("personalitySelectActive", false);
+            writer.WriteString("confirmButtonPath", string.Empty);
             writer.WriteString("error", ex.Message);
         }
         finally

@@ -92,13 +92,14 @@ class ScriptedMirrorClient:
         target_part_id: int | None = None,
         ego_id: int | None = None,
     ) -> dict[str, Any]:
-        self.battle_actions.append(
-            {
-                "action": action,
-                "sinner_id": sinner_id,
-                "slot_index": slot_index,
-            }
-        )
+        entry: dict[str, Any] = {
+            "action": action,
+            "sinner_id": sinner_id,
+            "slot_index": slot_index,
+        }
+        if ego_id is not None:
+            entry["ego_id"] = ego_id
+        self.battle_actions.append(entry)
         return {"ok": True, "action": action}
 
 
@@ -3046,4 +3047,510 @@ def test_floor5_victory_and_claim_chain_on_mirrordungeon_scene() -> None:
         (spend_modules_ok, "Confirm"),
         (elem_list_ok, "Confirm"),
         (bp_exp_ok, "Confirm"),
+    ]
+
+
+def test_p2_ego_policy_battle_dispatch_and_clash_guard_interaction() -> None:
+    db = _build_test_db()
+    # 1. both + defend_hopeless: sinner 1 rescued by EGO, sinner 3 (no ready awaken) defended, battle starts with auto='none'
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            ego_policy="both",
+            clash_guard="defend_hopeless",
+            combat_auto_mode="win_rate",
+            teams=[TeamProfile(formation_id=1, name="Burn Squad", combat_auto_mode="win_rate")],
+        )
+    )
+    battle_state = {
+        "phase": "WAIT_COMMAND",
+        "round": 1,
+        "stageType": "MIRROR_BOSS",
+        "allies": [
+            {
+                "sinnerId": 1,
+                "mp": 15,
+                "isDead": False,
+                "egos": [
+                    {"egoId": 20101, "isDefault": True, "canEquipAwaken": True},
+                    {"egoId": 20109, "isDefault": False, "canEquipAwaken": True},
+                ],
+            },
+            {
+                "sinnerId": 3,
+                "mp": 20,
+                "isDead": False,
+                "egos": [
+                    {"egoId": 20301, "isDefault": True, "canEquipAwaken": False, "canEquipOverclock": True},
+                ],
+            },
+            {
+                "sinnerId": 5,
+                "mp": 30,
+                "isDead": False,
+                "egos": [
+                    {"egoId": 20501, "isDefault": True, "canEquipAwaken": True},
+                ],
+            },
+        ],
+        "clashes": [
+            {"sinnerId": 1, "winrate": "IMPOSSIBLE"},
+            {"sinnerId": 3, "winrate": "HOPELESS"},
+        ],
+    }
+    client = ScriptedMirrorClient(
+        mirror_sequence=[{"floor": 5, "phase": "BATTLE", "currentEncounter": "BOSS"}],
+        battle_sequence=[battle_state],
+    )
+    runner = MirrorDungeonRunner(cfg, client, db, AssistLogger(), poll_interval_sec=0.0)
+    assert runner._handle_battle(cfg.mirror.teams[0], floor=5, is_boss=False) is None
+    assert client.battle_actions == [
+        {"action": "ego", "sinner_id": 1, "slot_index": 0, "ego_id": 20109},
+        {"action": "ego", "sinner_id": 5, "slot_index": 0, "ego_id": 20501},
+        {"action": "defense", "sinner_id": 3, "slot_index": 0},
+    ]
+    assert client.battle_autos == [("win_rate", False), ("none", True)]
+
+    # 2. pause_on_fatal does NOT pause when all threatened sinners are rescued by EGO
+    cfg_pause = AppConfig(
+        mirror=MirrorConfig(
+            ego_policy="clash_rescue",
+            clash_guard="pause_on_fatal",
+            combat_auto_mode="damage",
+            teams=[TeamProfile(formation_id=1, name="Burn Squad", combat_auto_mode="damage")],
+        )
+    )
+    client_rescued = ScriptedMirrorClient(
+        mirror_sequence=[{"floor": 5, "phase": "BATTLE"}],
+        battle_sequence=[
+            {
+                "phase": "WAIT_COMMAND",
+                "round": 2,
+                "allies": [
+                    {
+                        "sinnerId": 1,
+                        "mp": 10,
+                        "isDead": False,
+                        "egos": [{"egoId": 20109, "isDefault": False, "canEquipAwaken": True}],
+                    }
+                ],
+                "clashes": [{"sinnerId": 1, "winrate": "IMPOSSIBLE", "isFatal": True}],
+            }
+        ],
+    )
+    runner_rescued = MirrorDungeonRunner(cfg_pause, client_rescued, db, AssistLogger(), poll_interval_sec=0.0)
+    assert runner_rescued._handle_battle(cfg_pause.mirror.teams[0], floor=5) is None
+    assert client_rescued.battle_actions == [{"action": "ego", "sinner_id": 1, "slot_index": 0, "ego_id": 20109}]
+    assert client_rescued.battle_autos == [("damage", False), ("none", True)]
+
+    # 3. pause_on_fatal STILL pauses when a threatened sinner has no ready Awakening EGO
+    client_unrescued = ScriptedMirrorClient(
+        mirror_sequence=[{"floor": 5, "phase": "BATTLE"}],
+        battle_sequence=[
+            {
+                "phase": "WAIT_COMMAND",
+                "round": 2,
+                "allies": [
+                    {
+                        "sinnerId": 3,
+                        "mp": 10,
+                        "isDead": False,
+                        "egos": [{"egoId": 20301, "isDefault": True, "canEquipAwaken": False}],
+                    }
+                ],
+                "clashes": [{"sinnerId": 3, "winrate": "IMPOSSIBLE", "isFatal": True}],
+            }
+        ],
+    )
+    runner_unrescued = MirrorDungeonRunner(cfg_pause, client_unrescued, db, AssistLogger(), poll_interval_sec=0.0)
+    assert runner_unrescued._handle_battle(cfg_pause.mirror.teams[0], floor=5) == "stopped"
+
+
+def test_p2_season5_shop_fusion_submodal_full_flow_and_fallback() -> None:
+    db = MasterDB(
+        gifts={
+            301: EgoGiftMeta(gift_id=301, name="Off A", tier=1, keyword="Sinking"),
+            302: EgoGiftMeta(gift_id=302, name="Off B", tier=1, keyword="Rupture"),
+            303: EgoGiftMeta(gift_id=303, name="Off C", tier=1, keyword="Charge"),
+        },
+        themes={},
+    )
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            auto_claim_achievements=False,
+            teams=[TeamProfile(formation_id=0, name="Burn Squad", primary_archetype="Burn")],
+            shop=ShopStrategyConfig(
+                cost_reserve=0,
+                max_normal_refresh=0,
+                max_keyword_refresh=0,
+                do_not_enhance=True,
+                do_not_fuse=False,
+                fuse_mode="system_only",
+                skill_replacement=False,
+            ),
+        )
+    )
+
+    opener = "MirrorDungeonShopUI_Season5/Item_EgoGiftComposite"
+    leave_btn = "MirrorDungeonShopUI_Season5/[Script]JudgeButton/[Button]ButtonPanel"
+    combine_btn = "/Combine/btn_combine"
+    close_btn = "/Combine/Button_close"
+    kw_select_btn = "/Combine/btn_keywordSelect"
+    kw_burn_btn = "/Combine/KeywordSelect/[Button]MirrorDungeonKeywordButton (0)"
+    kw_ok_btn = "/Combine/KeywordSelect/btn_ok"
+    confirm_ok = "/Combine/Confirm/btn_ok"
+
+    base_buttons = [
+        {"path": opener, "name": "Item_EgoGiftComposite", "text": "Fuse", "interactable": True},
+        {"path": leave_btn, "name": "[Button]ButtonPanel", "text": "Leave", "interactable": True},
+    ]
+
+    def _fusion_state(
+        *,
+        active: bool = True,
+        selected: set[int] = frozenset(),  # type: ignore[assignment]
+        keyword_active: bool = False,
+        selected_kw: str = "NONE",
+        confirm_active: bool = False,
+        allow_301: bool = True,
+    ) -> dict[str, Any]:
+        return {
+            "available": True,
+            "isRunning": True,
+            "dungeonId": 1,
+            "currentFloor": 3,
+            "currentNodeId": 30201,
+            "cost": 200,
+            "ownedGiftIds": [301, 302, 303],
+            "shop": {
+                "active": True,
+                "slots": [],
+                "subModals": {
+                    "fusion": {
+                        "active": active,
+                        "confirmActive": confirm_active,
+                        "confirmOkButtonPath": confirm_ok if confirm_active else "",
+                        "confirmCloseButtonPath": "/Combine/Confirm/btn_close" if confirm_active else "",
+                        "keywordSelectActive": keyword_active,
+                        "keywordOkButtonPath": kw_ok_btn if keyword_active else "",
+                        "keywordSelectButtonPath": kw_select_btn,
+                        "selectedKeyword": selected_kw,
+                        "combineButtonPath": combine_btn,
+                        "closeButtonPath": close_btn,
+                        "ownedSlots": [
+                            {"giftId": 301, "isSelected": 301 in selected, "allowCombine": allow_301, "buttonPath": "/Combine/Slot_301"},
+                            {"giftId": 302, "isSelected": 302 in selected, "allowCombine": True, "buttonPath": "/Combine/Slot_302"},
+                            {"giftId": 303, "isSelected": 303 in selected, "allowCombine": True, "buttonPath": "/Combine/Slot_303"},
+                        ],
+                    },
+                    "enhance": {"active": False, "slots": []},
+                    "heal": {"active": False},
+                },
+            },
+        }
+
+    class FusionClient:
+        def __init__(self, timeline: list[tuple[dict[str, Any], dict[str, Any]]]) -> None:
+            self.clicks: list[tuple[str, str]] = []
+            self._timeline = list(timeline)
+            self._idx = 0
+            self._cur = self._timeline[0]
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self, *_: Any) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            self._cur = self._timeline[min(self._idx, len(self._timeline) - 1)]
+            self._idx += 1
+            return dict(self._cur[0])
+
+        def get_ui(self) -> dict[str, Any]:
+            return dict(self._cur[1])
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    kw_ui = {
+        "scene": "MirrorDungeonScene",
+        "buttons": [
+            {"path": "/Combine/KeywordSelect/[Button]MirrorDungeonKeywordButton (1)", "text": "Bleed", "interactable": True},
+            {"path": kw_burn_btn, "text": "Burn", "interactable": True},
+            {"path": kw_ok_btn, "text": "OK", "interactable": True},
+        ],
+    }
+    base_ui = {"scene": "MirrorDungeonScene", "buttons": list(base_buttons)}
+    timeline = [
+        (_fusion_state(active=False), base_ui),
+        (_fusion_state(active=True, selected=set()), base_ui),
+        (_fusion_state(active=True, selected={301}), base_ui),
+        (_fusion_state(active=True, selected={301, 302}), base_ui),
+        (_fusion_state(active=True, selected={301, 302, 303}, selected_kw="NONE"), base_ui),
+        (_fusion_state(active=True, selected={301, 302, 303}, keyword_active=True, selected_kw="NONE"), kw_ui),
+        (_fusion_state(active=True, selected={301, 302, 303}, selected_kw="BURN"), base_ui),
+        (_fusion_state(active=True, selected={301, 302, 303}, selected_kw="BURN", confirm_active=True), base_ui),
+        ({"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True}, {"scene": "MirrorDungeonScene", "buttons": []}),
+    ]
+    client = FusionClient(timeline)
+    logs: list[str] = []
+    assert MirrorDungeonRunner(cfg, client, db, AssistLogger(on_line=logs.append), poll_interval_sec=0.0, stall_limit=2).run() == 0
+    assert not any("State stalled" in line for line in logs)
+    assert client.clicks[:9] == [
+        (opener, "fuse_roll"),
+        ("/Combine/Slot_301", "301"),
+        ("/Combine/Slot_302", "302"),
+        ("/Combine/Slot_303", "303"),
+        (kw_select_btn, "Burn"),
+        (kw_burn_btn, "Burn"),
+        (kw_ok_btn, "Confirm"),
+        (combine_btn, "Combine"),
+        (confirm_ok, "Confirm"),
+    ]
+
+    # Disallowed ingredient closes modal cleanly; hitting opener attempt cap leaves shop
+    fallback_timeline = [
+        (_fusion_state(active=True, allow_301=False), base_ui),
+        (_fusion_state(active=False), base_ui),
+        (_fusion_state(active=False), base_ui),
+        (_fusion_state(active=False), base_ui),
+        ({"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True}, {"scene": "MirrorDungeonScene", "buttons": []}),
+    ]
+    fb_client = FusionClient(fallback_timeline)
+    assert MirrorDungeonRunner(cfg, fb_client, db, AssistLogger(), poll_interval_sec=0.0).run() == 0
+    assert fb_client.clicks[:4] == [
+        (close_btn, "Close"),
+        (opener, "fuse_roll"),
+        (opener, "fuse_roll"),
+        (leave_btn, "Leave"),
+    ]
+
+
+def test_p2_season5_shop_enhance_and_heal_submodals() -> None:
+    db = MasterDB(
+        gifts={
+            201: EgoGiftMeta(gift_id=201, name="Glimpse of Flames", tier=4, keyword="Burn"),
+        },
+        themes={},
+    )
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            auto_claim_achievements=False,
+            teams=[TeamProfile(formation_id=0, name="Burn Squad", primary_archetype="Burn")],
+            shop=ShopStrategyConfig(
+                cost_reserve=0,
+                max_normal_refresh=0,
+                max_keyword_refresh=0,
+                do_not_enhance=False,
+                do_not_fuse=True,
+                do_not_heal=False,
+                heal_hp_threshold=0.7,
+                skill_replacement=False,
+            ),
+        )
+    )
+
+    enhance_opener = "MirrorDungeonShopUI_Season5/Item_EgoGiftUpgrade"
+    heal_opener = "MirrorDungeonShopUI_Season5/Item_Heal"
+    leave_btn = "MirrorDungeonShopUI_Season5/[Script]JudgeButton/[Button]ButtonPanel"
+    up_slot = "/Upgrade/Slot_201"
+    up_btn = "/Upgrade/btn_upgrade"
+    up_confirm = "/Upgrade/Confirm/btn_ok"
+    up_close = "/Upgrade/Button_close"
+    heal_confirm = "/Shop/btn_main_confirm"
+    heal_all_btn = "/Shop/ActionChoice_0"
+    portrait_sinner2 = "/Shop/PersonalityChoiceButton_2"
+    portrait_sinner4 = "/Shop/PersonalityChoiceButton_4"
+
+    class SubModalClient:
+        def __init__(self, timeline: list[tuple[dict[str, Any], dict[str, Any]]]) -> None:
+            self.clicks: list[tuple[str, str]] = []
+            self._timeline = list(timeline)
+            self._idx = 0
+            self._cur = self._timeline[0]
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self, *_: Any) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            self._cur = self._timeline[min(self._idx, len(self._timeline) - 1)]
+            self._idx += 1
+            return dict(self._cur[0])
+
+        def get_ui(self) -> dict[str, Any]:
+            return dict(self._cur[1])
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    def _enhance_state(*, active: bool, selected_gid: int = 0, confirm_active: bool = False, level: int = 0) -> dict[str, Any]:
+        return {
+            "available": True,
+            "isRunning": True,
+            "dungeonId": 1,
+            "currentFloor": 3,
+            "currentNodeId": 30301,
+            "cost": 300,
+            "ownedGiftIds": [201],
+            "partyUnits": [{"sinnerId": 1, "hp": 100, "maxHp": 100, "isDead": False}],
+            "shop": {
+                "active": True,
+                "slots": [],
+                "subModals": {
+                    "fusion": {"active": False, "ownedSlots": []},
+                    "enhance": {
+                        "active": active,
+                        "confirmActive": confirm_active,
+                        "confirmOkButtonPath": up_confirm if confirm_active else "",
+                        "confirmCloseButtonPath": "/Upgrade/Confirm/btn_close" if confirm_active else "",
+                        "upgradeButtonPath": up_btn,
+                        "closeButtonPath": up_close,
+                        "selectedGiftId": selected_gid,
+                        "slots": [{"giftId": 201, "upgradeLevel": level, "buttonPath": up_slot}],
+                    },
+                    "heal": {"active": False},
+                },
+            },
+        }
+
+    enh_ui = {
+        "scene": "MirrorDungeonScene",
+        "buttons": [
+            {"path": enhance_opener, "name": "Item_EgoGiftUpgrade", "text": "Enhance", "interactable": True},
+            {"path": leave_btn, "name": "[Button]ButtonPanel", "text": "Leave", "interactable": True},
+        ],
+    }
+    enh_timeline = [
+        (_enhance_state(active=False), enh_ui),
+        (_enhance_state(active=True, selected_gid=0), enh_ui),
+        (_enhance_state(active=True, selected_gid=201), enh_ui),
+        (_enhance_state(active=True, selected_gid=201, confirm_active=True), enh_ui),
+        (_enhance_state(active=True, selected_gid=201, level=2), enh_ui),
+        ({"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True}, {"scene": "MirrorDungeonScene", "buttons": []}),
+    ]
+    enh_client = SubModalClient(enh_timeline)
+    assert MirrorDungeonRunner(cfg, enh_client, db, AssistLogger(), poll_interval_sec=0.0).run() == 0
+    assert enh_client.clicks[:5] == [
+        (enhance_opener, "enhance"),
+        (up_slot, "201"),
+        (up_btn, "Upgrade"),
+        (up_confirm, "Confirm"),
+        (up_close, "Close"),
+    ]
+
+    # Heal sub-modal: open Item_Heal -> Heal All + Confirm, and Revive personality select (picks dead sinner 4)
+    heal_shop_ui = {
+        "scene": "MirrorDungeonScene",
+        "buttons": [
+            {"path": heal_opener, "name": "Item_Heal", "text": "Heal", "interactable": True},
+            {"path": leave_btn, "name": "[Button]ButtonPanel", "text": "Leave", "interactable": True},
+        ],
+    }
+    heal_choice_ui = {
+        "scene": "MirrorDungeonScene",
+        "buttons": [
+            {"path": heal_all_btn, "text": "Heal All Sinners", "interactable": True},
+            {"path": heal_confirm, "text": "Confirm", "interactable": True},
+        ],
+    }
+    revive_personality_ui = {
+        "scene": "MirrorDungeonScene",
+        "buttons": [
+            {"path": portrait_sinner2, "text": "2", "interactable": True},
+            {"path": portrait_sinner4, "text": "4", "interactable": True},
+            {"path": heal_confirm, "text": "Confirm", "interactable": True},
+        ],
+    }
+    heal_timeline = [
+        (
+            {
+                "available": True,
+                "isRunning": True,
+                "dungeonId": 1,
+                "currentFloor": 3,
+                "currentNodeId": 30401,
+                "cost": 200,
+                "ownedGiftIds": [],
+                "partyUnits": [{"sinnerId": 2, "hp": 30, "maxHp": 100, "isDead": False}],
+                "shop": {
+                    "active": True,
+                    "canHeal": True,
+                    "slots": [],
+                    "subModals": {"fusion": {"active": False}, "enhance": {"active": False}, "heal": {"active": False}},
+                },
+            },
+            heal_shop_ui,
+        ),
+        (
+            {
+                "available": True,
+                "isRunning": True,
+                "dungeonId": 1,
+                "currentFloor": 3,
+                "currentNodeId": 30401,
+                "cost": 200,
+                "ownedGiftIds": [],
+                "partyUnits": [{"sinnerId": 2, "hp": 30, "maxHp": 100, "isDead": False}],
+                "shop": {
+                    "active": True,
+                    "canHeal": True,
+                    "slots": [],
+                    "subModals": {
+                        "fusion": {"active": False},
+                        "enhance": {"active": False},
+                        "heal": {"active": True, "personalitySelectActive": False, "confirmButtonPath": heal_confirm},
+                    },
+                },
+            },
+            heal_choice_ui,
+        ),
+        (
+            {
+                "available": True,
+                "isRunning": True,
+                "dungeonId": 1,
+                "currentFloor": 3,
+                "currentNodeId": 30402,
+                "cost": 200,
+                "ownedGiftIds": [],
+                "partyUnits": [
+                    {"sinnerId": 2, "hp": 80, "maxHp": 100, "isDead": False},
+                    {"sinnerId": 4, "hp": 0, "maxHp": 100, "isDead": True},
+                ],
+                "shop": {
+                    "active": True,
+                    "canHeal": True,
+                    "slots": [],
+                    "subModals": {
+                        "fusion": {"active": False},
+                        "enhance": {"active": False},
+                        "heal": {"active": True, "personalitySelectActive": True, "confirmButtonPath": heal_confirm},
+                    },
+                },
+            },
+            revive_personality_ui,
+        ),
+        ({"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True}, {"scene": "MirrorDungeonScene", "buttons": []}),
+    ]
+    heal_client = SubModalClient(heal_timeline)
+    assert MirrorDungeonRunner(cfg, heal_client, db, AssistLogger(), poll_interval_sec=0.0).run() == 0
+    assert heal_client.clicks[:5] == [
+        (heal_opener, "heal"),
+        (heal_all_btn, "Heal All Sinners"),
+        (heal_confirm, "Confirm"),
+        (portrait_sinner4, "4"),
+        (heal_confirm, "Confirm"),
     ]

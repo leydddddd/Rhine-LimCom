@@ -128,6 +128,7 @@ MD_HELP_TEXTS: dict[str, str] = {
     "path_preset": "Quickly apply a preset DAG node priority profile for fast events, balanced runs, or heavy combat.",
     "save_without_claiming": "Save and exit the dungeon without spending modules or claiming final rewards.",
     "clash_guard": "Safety policy triggered when a Sinner faces a hopeless or fatal clash during combat.",
+    "ego_policy": "Optional Awakening EGO policy for boss Turn 1 or rescuing threatened clashes (never auto-overclocks).",
     "encounter_weights": "Order preferred encounter node types from top to bottom and uncheck any to deprioritize.",
     "sync_formations": "Fetch your saved team formations directly from the running Limbus Company client.",
     "team_queue": "Ordered list of enabled formations that rotate across consecutive Mirror Dungeon runs.",
@@ -304,6 +305,12 @@ class MirrorTabPage(QWidget):
         self.combo_clash_guard.addItem("Pause on Fatal", "pause_on_fatal")
         self.combo_clash_guard.addItem("Defend Hopeless", "defend_hopeless")
 
+        self.combo_ego_policy = NoWheelComboBox(adv_card)
+        self.combo_ego_policy.addItem("Off", "off")
+        self.combo_ego_policy.addItem("Boss Turn-1 Awakening", "boss_turn1")
+        self.combo_ego_policy.addItem("Clash Rescue Awakening", "clash_rescue")
+        self.combo_ego_policy.addItem("Boss Turn-1 + Clash Rescue", "both")
+
         adv_form.addRow(
             "",
             wrap_with_help(self.chk_save_without_claiming, self._help("save_without_claiming"), adv_card),
@@ -311,6 +318,10 @@ class MirrorTabPage(QWidget):
         adv_form.addRow(
             "Clash Safety Guard:",
             wrap_with_help(self.combo_clash_guard, self._help("clash_guard"), adv_card),
+        )
+        adv_form.addRow(
+            "EGO Combat Policy:",
+            wrap_with_help(self.combo_ego_policy, self._help("ego_policy"), adv_card),
         )
         adv_body.addLayout(adv_form)
         self.advanced_run_section.content_layout.addWidget(adv_card)
@@ -854,6 +865,7 @@ class MirrorTabPage(QWidget):
         self.chk_claim_after_run.setChecked(bool(mirror.claim_rewards_after_run))
         _set_combo_by_data(self.combo_combat_auto, mirror.combat_auto_mode)
         _set_combo_by_data(self.combo_clash_guard, mirror.clash_guard)
+        _set_combo_by_data(self.combo_ego_policy, mirror.ego_policy)
 
         self._base_encounter_weights = dict(mirror.encounter_weights)
         self.encounter_weights_editor.set_items(self._format_encounter_weight_items(self._base_encounter_weights))
@@ -900,6 +912,7 @@ class MirrorTabPage(QWidget):
         mirror.claim_rewards_after_run = self.chk_claim_after_run.isChecked()
         mirror.combat_auto_mode = str(self.combo_combat_auto.currentData() or "win_rate")
         mirror.clash_guard = str(self.combo_clash_guard.currentData() or "off")
+        mirror.ego_policy = str(self.combo_ego_policy.currentData() or "off")
 
         if self._encounter_weights_dirty:
             weights = dict(self._base_encounter_weights)

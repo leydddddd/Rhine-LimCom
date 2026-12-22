@@ -11,6 +11,7 @@ import yaml
 
 VALID_EXECUTION_MODES = ("direct_bridge", "dry_run")
 VALID_CLASH_GUARDS = ("off", "pause_on_fatal", "defend_hopeless")
+VALID_EGO_POLICIES = ("off", "boss_turn1", "clash_rescue", "both")
 VALID_FUSE_MODES = ("system_only", "aggressive", "off")
 VALID_DIFFICULTIES = ("normal", "hard")
 VALID_WEEKLY_BONUS_MODES = ("auto", "single", "none")
@@ -134,6 +135,7 @@ class MirrorConfig:
     auto_claim_achievements: bool = True
     combat_auto_mode: str = "win_rate"
     clash_guard: str = "off"
+    ego_policy: str = "off"
     avoid_white_gossypium: bool = True
     use_starlight_buffs: bool = True
     start_buff_priority: list[str] = field(default_factory=list)
@@ -373,6 +375,7 @@ def _sanitize_mirror(raw: dict[str, Any]) -> MirrorConfig:
         auto_claim_achievements=_safe_bool(raw.get("auto_claim_achievements"), defaults.auto_claim_achievements),
         combat_auto_mode=_safe_enum(raw.get("combat_auto_mode"), VALID_COMBAT_AUTO_MODES, defaults.combat_auto_mode),
         clash_guard=_safe_enum(raw.get("clash_guard"), VALID_CLASH_GUARDS, defaults.clash_guard),
+        ego_policy=_safe_enum(raw.get("ego_policy"), VALID_EGO_POLICIES, defaults.ego_policy),
         avoid_white_gossypium=_safe_bool(raw.get("avoid_white_gossypium"), defaults.avoid_white_gossypium),
         use_starlight_buffs=_safe_bool(raw.get("use_starlight_buffs"), defaults.use_starlight_buffs),
         start_buff_priority=start_buff_priority,

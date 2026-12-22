@@ -21,6 +21,7 @@ from limbud_assist.mirror.policies import (
     choose_start_buffs,
     choose_theme_pack,
     evaluate_clash_guard,
+    evaluate_ego_policy,
     evaluate_md_exit_reward,
 )
 from limbud_assist.mirror.shop import plan_shop_action
@@ -379,6 +380,7 @@ class MirrorDungeonRunner:
         self._last_async_transition_ts: float = 0.0
         self._last_proc_confirm: tuple[tuple[int, int, int, tuple[int, ...]], float] | None = None
         self._shop_refresh_usage: dict[tuple[int, int], dict[str, int]] = {}
+        self._shop_submodal_attempts: dict[tuple[int, int, str], int] = {}
         self._start_buffs_selected_for_run: bool = False
 
     def _in_proc_confirm_cooldown(self, proc_key: tuple[int, int, int, tuple[int, ...]]) -> bool:
@@ -1835,19 +1837,12 @@ class MirrorDungeonRunner:
                 self.client.click_button(path=str(ok_popup_btn.get("path", "")), text="Confirm")
                 return
 
-            combine_close_btn = self._find_live_ui_button(
-                ui_payload,
-                "EgoGiftCombinePanelUIForMirror4",
-                "Button_close",
-            )
-            if combine_close_btn is not None:
-                self.logger.info("Shop", "EgoGiftCombinePanelUIForMirror4 open; closing via Button_close.")
-                self.client.click_button(path=str(combine_close_btn.get("path", "")), text="Close")
-                return
-
         shop_state = mirror.get("shop")
         if not isinstance(shop_state, dict):
             shop_state = {}
+        sub_modals = shop_state.get("subModals")
+        has_submodal_bridge = isinstance(sub_modals, dict)
+        sub_modals_dict = sub_modals if isinstance(sub_modals, dict) else {}
         effective_shop_state = dict(shop_state)
         if "keywordRefreshesUsed" not in effective_shop_state and "keyword_refreshes_used" not in effective_shop_state:
             effective_shop_state["keywordRefreshesUsed"] = shop_usage["keyword"]
@@ -1857,16 +1852,323 @@ class MirrorDungeonRunner:
             mirror.get("ownedGifts") or mirror.get("owned_gifts") or mirror.get("ownedGiftIds") or []
         )
         party_units = _extract_party_units(mirror)
-        action = plan_shop_action(
-            effective_shop_state,
-            owned_list,
-            party_units,
-            cost,
-            floor,
-            team.primary_archetype,
-            self.cfg.mirror.shop,
-            self.db,
+
+        def _compute_action() -> Any:
+            return plan_shop_action(
+                effective_shop_state,
+                owned_list,
+                party_units,
+                cost,
+                floor,
+                team.primary_archetype,
+                self.cfg.mirror.shop,
+                self.db,
+            )
+
+        # 1b. Handle Season 5 Fusion / Enhance / Heal sub-modals when active.
+        fusion_modal = sub_modals_dict.get("fusion") if isinstance(sub_modals_dict.get("fusion"), dict) else {}
+        fusion_ui_btn = (
+            self._find_live_ui_button(ui_payload, "EgoGiftCombinePanelUIForMirror4", "Button_close")
+            if has_live_ui
+            else None
         )
+        if fusion_ui_btn is None and has_live_ui:
+            fusion_ui_btn = self._find_live_ui_button(ui_payload, "EgoGiftCombinePanelUIForMirror4")
+        if fusion_modal.get("active") is True or fusion_ui_btn is not None:
+            if fusion_modal.get("confirmActive") is True:
+                ok_path = _extract_str(fusion_modal, "confirmOkButtonPath", "confirm_ok_button_path")
+                if not ok_path and has_live_ui:
+                    ok_btn = self._find_live_ui_button(ui_payload, "EgoGiftCombineConfirmUI", "btn_ok")
+                    if ok_btn is None:
+                        ok_btn = self._find_live_ui_button(ui_payload, "EgoGiftCombinePanelUIForMirror4", "Confirm")
+                    ok_path = str(ok_btn.get("path", "") or "") if ok_btn is not None else ""
+                if ok_path:
+                    self.logger.info("Shop", "Fusion sub-modal: confirming combine.")
+                    self.client.click_button(path=ok_path, text="Confirm")
+                    return
+
+            if fusion_modal.get("keywordSelectActive") is True:
+                arch_low = team.primary_archetype.strip().lower()
+                if has_live_ui and isinstance(buttons, list):
+                    exact_kw_btn: dict[str, Any] | None = None
+                    partial_kw_btn: dict[str, Any] | None = None
+                    for btn in buttons:
+                        if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                            continue
+                        bpath = str(btn.get("path", "") or "")
+                        if "MirrorDungeonKeywordButton" not in bpath:
+                            continue
+                        if "MirrorDungeonKeywordRefreshPopup" in bpath:
+                            continue
+                        btext = str(btn.get("text", "") or "").strip().lower()
+                        if btext == arch_low:
+                            exact_kw_btn = btn
+                            break
+                        if arch_low and arch_low in btext and partial_kw_btn is None:
+                            partial_kw_btn = btn
+                    chosen_kw = exact_kw_btn or partial_kw_btn
+                    if chosen_kw is not None:
+                        self.logger.info("Shop", f"Fusion keyword select: picking '{team.primary_archetype}'.")
+                        self.client.click_button(path=str(chosen_kw.get("path", "")), text=team.primary_archetype)
+                kw_ok_path = _extract_str(fusion_modal, "keywordOkButtonPath", "keyword_ok_button_path")
+                if not kw_ok_path and has_live_ui:
+                    kw_ok_btn = self._find_live_ui_button(ui_payload, "KeywordSelect", "ok")
+                    kw_ok_path = str(kw_ok_btn.get("path", "") or "") if kw_ok_btn is not None else ""
+                if kw_ok_path:
+                    self.logger.info("Shop", "Fusion keyword select: clicking OK.")
+                    self.client.click_button(path=kw_ok_path, text="Confirm")
+                return
+
+            action = _compute_action()
+            raw_owned_slots = fusion_modal.get("ownedSlots")
+            slot_by_gid: dict[int, dict[str, Any]] = {}
+            if isinstance(raw_owned_slots, list):
+                for slot in raw_owned_slots:
+                    if not isinstance(slot, dict):
+                        continue
+                    if slot.get("allowCombine", True) is False:
+                        continue
+                    gid = _extract_int(slot, "giftId", "gift_id", "id", default=0)
+                    bpath = _extract_str(slot, "buttonPath", "button_path")
+                    if gid > 0 and bpath:
+                        slot_by_gid.setdefault(gid, slot)
+
+            if (
+                action.kind in ("fuse_recipe", "fuse_roll")
+                and action.ingredient_ids
+                and all(gid in slot_by_gid for gid in action.ingredient_ids)
+            ):
+                for gid in action.ingredient_ids:
+                    slot = slot_by_gid[gid]
+                    if slot.get("isSelected") is not True:
+                        self.logger.info("Shop", f"Fusion sub-modal: selecting ingredient gift #{gid}.")
+                        self.client.click_button(path=str(slot["buttonPath"]), text=str(gid))
+                        return
+                target_kw = (action.keyword or team.primary_archetype).strip().lower()
+                selected_kw = _extract_str(fusion_modal, "selectedKeyword", "selected_keyword").lower()
+                kw_select_path = _extract_str(
+                    fusion_modal, "keywordSelectButtonPath", "keyword_select_button_path"
+                )
+                kw_attempt_key = (floor, current_node_id, "fusion_keyword")
+                kw_attempts = self._shop_submodal_attempts.get(kw_attempt_key, 0)
+                if (
+                    action.kind == "fuse_roll"
+                    and target_kw
+                    and selected_kw != target_kw
+                    and kw_select_path
+                    and kw_attempts < 2
+                ):
+                    self._shop_submodal_attempts[kw_attempt_key] = kw_attempts + 1
+                    self.logger.info(
+                        "Shop",
+                        f"Fusion sub-modal: opening keyword select for '{action.keyword or team.primary_archetype}'.",
+                    )
+                    self.client.click_button(path=kw_select_path, text=action.keyword or team.primary_archetype)
+                    return
+                combine_path = _extract_str(fusion_modal, "combineButtonPath", "combine_button_path")
+                if not combine_path and has_live_ui:
+                    combine_btn = self._find_live_ui_button(ui_payload, "EgoGiftCombinePanelUIForMirror4", "btn_combine")
+                    if combine_btn is None:
+                        combine_btn = self._find_live_ui_button(ui_payload, "EgoGiftCombinePanelUIForMirror4", "Combine")
+                    combine_path = str(combine_btn.get("path", "") or "") if combine_btn is not None else ""
+                if combine_path:
+                    self.logger.info("Shop", f"Fusion sub-modal: clicking Combine ({action.kind}).")
+                    self.client.click_button(path=combine_path, text="Combine")
+                    return
+
+            close_path = _extract_str(fusion_modal, "closeButtonPath", "close_button_path")
+            if not close_path and has_live_ui:
+                close_btn = self._find_live_ui_button(ui_payload, "EgoGiftCombinePanelUIForMirror4", "Button_close")
+                if close_btn is None:
+                    close_btn = self._find_live_ui_button(ui_payload, "EgoGiftCombinePanelUIForMirror4", "btn_close")
+                close_path = str(close_btn.get("path", "") or "") if close_btn is not None else ""
+            if not close_path:
+                close_path = "EgoGiftCombinePanelUIForMirror4/Button_close"
+            self.logger.info("Shop", "EgoGiftCombinePanelUIForMirror4 open; closing via Button_close.")
+            self.client.click_button(path=close_path, text="Close")
+            return
+
+        enhance_modal = sub_modals_dict.get("enhance") if isinstance(sub_modals_dict.get("enhance"), dict) else {}
+        enhance_ui_btn = (
+            self._find_live_ui_button(ui_payload, "EgoGiftUpgradePanelUI", "Button_close")
+            if has_live_ui
+            else None
+        )
+        if enhance_ui_btn is None and has_live_ui:
+            enhance_ui_btn = self._find_live_ui_button(ui_payload, "EgoGiftUpgradePanelUI")
+        if enhance_modal.get("active") is True or enhance_ui_btn is not None:
+            if enhance_modal.get("confirmActive") is True:
+                ok_path = _extract_str(enhance_modal, "confirmOkButtonPath", "confirm_ok_button_path")
+                if not ok_path and has_live_ui:
+                    ok_btn = self._find_live_ui_button(ui_payload, "EgoGiftUpgradeConfirmUI", "btn_ok")
+                    if ok_btn is None:
+                        ok_btn = self._find_live_ui_button(ui_payload, "EgoGiftUpgradePanelUI", "Confirm")
+                    ok_path = str(ok_btn.get("path", "") or "") if ok_btn is not None else ""
+                if ok_path:
+                    self.logger.info("Shop", "Enhance sub-modal: confirming upgrade.")
+                    self.client.click_button(path=ok_path, text="Confirm")
+                    return
+
+            action = _compute_action()
+            raw_slots = enhance_modal.get("slots")
+            target_slot: dict[str, Any] | None = None
+            if action.kind == "enhance" and action.target_id and isinstance(raw_slots, list):
+                for slot in raw_slots:
+                    if not isinstance(slot, dict):
+                        continue
+                    gid = _extract_int(slot, "giftId", "gift_id", "id", default=0)
+                    lvl = _extract_int(slot, "upgradeLevel", "upgrade_level", default=0)
+                    bpath = _extract_str(slot, "buttonPath", "button_path")
+                    if gid == action.target_id and lvl < 2 and bpath:
+                        target_slot = slot
+                        break
+            if target_slot is not None and action.target_id is not None:
+                selected_gid = _extract_int(enhance_modal, "selectedGiftId", "selected_gift_id", default=0)
+                if selected_gid != action.target_id:
+                    self.logger.info("Shop", f"Enhance sub-modal: selecting gift #{action.target_id}.")
+                    self.client.click_button(path=str(target_slot["buttonPath"]), text=str(action.target_id))
+                    return
+                upgrade_path = _extract_str(enhance_modal, "upgradeButtonPath", "upgrade_button_path")
+                if not upgrade_path and has_live_ui:
+                    up_btn = self._find_live_ui_button(ui_payload, "EgoGiftUpgradePanelUI", "btn_upgrade")
+                    if up_btn is None:
+                        up_btn = self._find_live_ui_button(ui_payload, "EgoGiftUpgradePanelUI", "Upgrade")
+                    upgrade_path = str(up_btn.get("path", "") or "") if up_btn is not None else ""
+                if upgrade_path:
+                    self.logger.info("Shop", f"Enhance sub-modal: clicking Upgrade for gift #{action.target_id}.")
+                    self.client.click_button(path=upgrade_path, text="Upgrade")
+                    return
+
+            close_path = _extract_str(enhance_modal, "closeButtonPath", "close_button_path")
+            if not close_path and has_live_ui:
+                close_btn = self._find_live_ui_button(ui_payload, "EgoGiftUpgradePanelUI", "Button_close")
+                if close_btn is None:
+                    close_btn = self._find_live_ui_button(ui_payload, "EgoGiftUpgradePanelUI", "btn_close")
+                close_path = str(close_btn.get("path", "") or "") if close_btn is not None else ""
+            if not close_path:
+                close_path = "EgoGiftUpgradePanelUI/Button_close"
+            self.logger.info("Shop", "EgoGiftUpgradePanelUI open; closing via Button_close.")
+            self.client.click_button(path=close_path, text="Close")
+            return
+
+        heal_modal = sub_modals_dict.get("heal") if isinstance(sub_modals_dict.get("heal"), dict) else {}
+        if heal_modal.get("active") is True:
+            heal_confirm_path = _extract_str(heal_modal, "confirmButtonPath", "confirm_button_path")
+            if not heal_confirm_path and has_live_ui:
+                heal_confirm_path = self._resolve_ui_button_path(
+                    (
+                        "MirrorDungeonShopUI_Season5/[Script]JudgeButton/[Button]ButtonPanel",
+                        "MirrorDungeonShopUI_Season5/JudgeButton/[Button]ButtonPanel",
+                        "JudgeButton/[Button]ButtonPanel",
+                    ),
+                    "",
+                    ui_payload=ui_payload,
+                )
+            action = _compute_action()
+            if heal_modal.get("personalitySelectActive") is True:
+                if has_live_ui and isinstance(buttons, list):
+                    portrait_btns = [
+                        b
+                        for b in buttons
+                        if isinstance(b, dict)
+                        and b.get("interactable", True) is not False
+                        and (
+                            "personalitychoice" in str(b.get("path", "") or "").lower()
+                            or "personalitybutton" in str(b.get("path", "") or "").lower()
+                        )
+                    ]
+                    if portrait_btns:
+                        preferred_sid: int | None = None
+                        if action.kind == "revive":
+                            if action.target_id:
+                                preferred_sid = action.target_id
+                            else:
+                                for u in party_units:
+                                    if bool(u.get("is_dead") or u.get("isDead")) or (
+                                        u.get("hp") is not None
+                                        and not isinstance(u.get("hp"), bool)
+                                        and float(u.get("hp") or 0) <= 0
+                                    ):
+                                        sid = _extract_int(u, "sinnerId", "sinner_id", "unitId", "unit_id", default=0)
+                                        if sid > 0:
+                                            preferred_sid = sid
+                                            break
+                        else:
+                            living_hp: list[tuple[float, int]] = []
+                            for u in party_units:
+                                if bool(u.get("is_dead") or u.get("isDead")):
+                                    continue
+                                sid = _extract_int(u, "sinnerId", "sinner_id", "unitId", "unit_id", default=0)
+                                if sid <= 0:
+                                    continue
+                                if "hpRatio" in u or "hp_ratio" in u:
+                                    ratio = float(u.get("hpRatio", u.get("hp_ratio", 1.0)) or 1.0)
+                                else:
+                                    max_hp = float(u.get("maxHp", u.get("max_hp", 100.0)) or 100.0)
+                                    cur_hp = float(u.get("hp", max_hp) if u.get("hp") is not None else max_hp)
+                                    ratio = cur_hp / max_hp if max_hp > 0 else 1.0
+                                living_hp.append((ratio, sid))
+                            if living_hp:
+                                living_hp.sort()
+                                preferred_sid = living_hp[0][1]
+
+                        chosen_portrait = portrait_btns[0]
+                        if preferred_sid is not None:
+                            sid_str = str(preferred_sid)
+                            for btn in portrait_btns:
+                                btn_sid = _extract_int(btn, "sinnerId", "sinner_id", default=0)
+                                bpath = str(btn.get("path", "") or "").lower()
+                                btext = str(btn.get("text", "") or "").lower()
+                                if btn_sid == preferred_sid or f"({sid_str})" in bpath or f"_{sid_str}" in bpath or btext == sid_str:
+                                    chosen_portrait = btn
+                                    break
+                        self.logger.info("Shop", f"Heal sub-modal: selecting sinner portrait ({preferred_sid}).")
+                        self.client.click_button(
+                            path=str(chosen_portrait.get("path", "")),
+                            text=str(chosen_portrait.get("text", "") or f"Sinner_{preferred_sid or 0}"),
+                        )
+                if heal_confirm_path:
+                    self.logger.info("Shop", "Heal sub-modal: confirming personality selection.")
+                    self.client.click_button(path=heal_confirm_path, text="Confirm")
+                else:
+                    self._click_shop_leave(ui_payload, has_live_ui=has_live_ui)
+                return
+
+            if has_live_ui and isinstance(buttons, list):
+                want_revive = action.kind == "revive"
+                choice_btn: dict[str, Any] | None = None
+                fallback_choice: dict[str, Any] | None = None
+                for btn in buttons:
+                    if not isinstance(btn, dict) or btn.get("interactable", True) is False:
+                        continue
+                    bpath_low = str(btn.get("path", "") or "").lower()
+                    btext_low = str(btn.get("text", "") or "").lower()
+                    if "actionchoice" in bpath_low or "heal all" in btext_low or "revive" in btext_low:
+                        if fallback_choice is None:
+                            fallback_choice = btn
+                        if want_revive and "revive" in btext_low:
+                            choice_btn = btn
+                            break
+                        if not want_revive and ("heal all" in btext_low or "heal" in btext_low):
+                            choice_btn = btn
+                            break
+                chosen_choice = choice_btn or fallback_choice
+                if chosen_choice is not None:
+                    label = str(chosen_choice.get("text", "") or ("Revive" if want_revive else "Heal"))
+                    self.logger.info("Shop", f"Heal sub-modal: selecting choice '{label}'.")
+                    self.client.click_button(path=str(chosen_choice.get("path", "")), text=label)
+                    if heal_confirm_path:
+                        self.client.click_button(path=heal_confirm_path, text="Confirm")
+                    return
+
+            if heal_confirm_path:
+                self.logger.info("Shop", "Heal sub-modal: confirming.")
+                self.client.click_button(path=heal_confirm_path, text="Confirm")
+            else:
+                self._click_shop_leave(ui_payload, has_live_ui=has_live_ui)
+            return
+
+        action = _compute_action()
         self.logger.info("Shop", f"{action.kind}: {action.reason}")
 
         if action.kind == "buy":
@@ -1935,6 +2237,55 @@ class MirrorDungeonRunner:
                 for b in buttons  # type: ignore[union-attr]
             )
             if is_season5_shop:
+                if has_submodal_bridge and action.kind in (
+                    "heal",
+                    "revive",
+                    "enhance",
+                    "fuse_recipe",
+                    "fuse_roll",
+                ):
+                    opener_candidates: dict[str, tuple[str, ...]] = {
+                        "heal": ("MirrorDungeonShopUI_Season5/Item_Heal", "Item_Heal"),
+                        "revive": ("MirrorDungeonShopUI_Season5/Item_Heal", "Item_Heal"),
+                        "enhance": (
+                            "MirrorDungeonShopUI_Season5/Item_EgoGiftUpgrade",
+                            "Item_EgoGiftUpgrade",
+                            "MirrorDungeonShopUI_Season5/Item_Enhance",
+                            "Item_Enhance",
+                        ),
+                        "fuse_recipe": (
+                            "MirrorDungeonShopUI_Season5/Item_EgoGiftComposite",
+                            "Item_EgoGiftComposite",
+                            "MirrorDungeonShopUI_Season5/Item_Combine",
+                            "Item_Combine",
+                        ),
+                        "fuse_roll": (
+                            "MirrorDungeonShopUI_Season5/Item_EgoGiftComposite",
+                            "Item_EgoGiftComposite",
+                            "MirrorDungeonShopUI_Season5/Item_Combine",
+                            "Item_Combine",
+                        ),
+                    }
+                    attempt_key = (floor, current_node_id, action.kind)
+                    attempts = self._shop_submodal_attempts.get(attempt_key, 0)
+                    opener_path = self._resolve_ui_button_path(
+                        opener_candidates[action.kind], "", ui_payload=ui_payload
+                    )
+                    if opener_path and attempts < 2:
+                        self._shop_submodal_attempts[attempt_key] = attempts + 1
+                        self.logger.info(
+                            "Shop",
+                            f"Opening Season 5 sub-modal for '{action.kind}' (attempt {attempts + 1}/2): {opener_path}.",
+                        )
+                        self.client.click_button(path=opener_path, text=action.kind)
+                        return
+                    if attempts >= 2:
+                        self.logger.warning(
+                            "Shop",
+                            f"Season 5 sub-modal opener for '{action.kind}' hit attempt cap (2); leaving shop cleanly.",
+                        )
+                        self._click_shop_leave(ui_payload, has_live_ui=True)
+                        return
                 required_legacy_cands: dict[str, tuple[str, ...]] = {
                     "revive": (f"Revive_{action.target_id or 0}",),
                     "heal": ("btn_heal",),
@@ -2204,12 +2555,14 @@ class MirrorDungeonRunner:
         )
         self.client.click_button(path=proceed_path, text="Proceed")
 
-    def _handle_battle(self, team: TeamProfile, floor: int) -> str | None:
+    def _handle_battle(self, team: TeamProfile, floor: int, *, is_boss: bool = False) -> str | None:
         """Handle one combat poll tick. Returns 'paused_abort'/'defeat' or None."""
         self._emit_status(f"MD F{floor} · COMBAT")
         battle = self.client.get_battle_state()
         b_phase = _extract_str(battle, "phase", "stagePhase", "stage_phase", default="").upper()
         b_round = _extract_int(battle, "round", "roundNumber", "round_number", default=1)
+        stage_type = _extract_str(battle, "stageType", "stage_type", default="").upper()
+        effective_is_boss = is_boss or ("BOSS" in stage_type) or (battle.get("isBoss") is True)
 
         if b_phase == "WAIT_COMMAND":
             auto_mode = team.combat_auto_mode or self.cfg.mirror.combat_auto_mode
@@ -2226,20 +2579,48 @@ class MirrorDungeonRunner:
                 self.client.battle_auto("none", start_battle=True)
                 return None
 
+            ego_actions = evaluate_ego_policy(
+                battle,
+                self.cfg.mirror.ego_policy,
+                is_boss=effective_is_boss,
+            )
+            ego_sinner_ids: set[int] = set()
+            for act in ego_actions:
+                sid = int(act["sinner_id"])
+                ego_id = int(act["ego_id"])
+                self.logger.info("Combat", f"EGO policy: {act.get('reason', f'sinner {sid} ego {ego_id}')}.")
+                self.client.battle_action("ego", sinner_id=sid, ego_id=ego_id)
+                ego_sinner_ids.add(sid)
+
             guard = evaluate_clash_guard(battle, self.cfg.mirror.clash_guard)
+            defended = False
             if guard["action"] == "defend":
                 for sid in guard["sinner_ids"]:
+                    if sid in ego_sinner_ids:
+                        continue
                     self.logger.warning("Combat", f"Clash Guard: defending threatened sinner {sid}.")
                     self.client.battle_action("defense", sinner_id=sid)
-                self.client.battle_auto("none", start_battle=True)
-            elif guard["action"] == "pause":
-                self.logger.warning("Combat", f"Clash Guard pause_on_fatal: {guard['reason']}")
-                self._emit_status("PAUSED · CLASH GUARD")
-                if self.pause_check is not None and self.pause_check():
-                    if self._wait_if_paused():
-                        return "stopped"
+                    defended = True
+                if ego_sinner_ids or defended:
+                    self.client.battle_auto("none", start_battle=True)
                 else:
-                    return "stopped"
+                    self.client.battle_auto(auto_mode, start_battle=True)
+            elif guard["action"] == "pause":
+                unrescued = [sid for sid in guard["sinner_ids"] if sid not in ego_sinner_ids]
+                if unrescued:
+                    self.logger.warning("Combat", f"Clash Guard pause_on_fatal: {guard['reason']}")
+                    self._emit_status("PAUSED · CLASH GUARD")
+                    if self.pause_check is not None and self.pause_check():
+                        if self._wait_if_paused():
+                            return "stopped"
+                    else:
+                        return "stopped"
+                elif ego_sinner_ids:
+                    self.client.battle_auto("none", start_battle=True)
+                else:
+                    self.client.battle_auto(auto_mode, start_battle=True)
+            elif ego_sinner_ids:
+                self.client.battle_auto("none", start_battle=True)
             else:
                 self.client.battle_auto(auto_mode, start_battle=True)
             return None
@@ -2285,6 +2666,7 @@ class MirrorDungeonRunner:
         self._last_async_transition_ts = 0.0
         self._last_proc_confirm = None
         self._shop_refresh_usage.clear()
+        self._shop_submodal_attempts.clear()
         self._start_buffs_selected_for_run = False
 
         for _step in range(self.max_steps):
@@ -2580,10 +2962,36 @@ class MirrorDungeonRunner:
                                 "EgoGiftPurchasePopup",
                                 "TextOkPopup",
                                 "EgoGiftCombinePanelUIForMirror4",
+                                "EgoGiftUpgradePanelUI",
                             ):
                                 if tag in bp:
                                     popup_tags.add(tag)
                         open_popups_fp = tuple(sorted(popup_tags))
+                submodal_fp: Any = ()
+                raw_sm = raw_shop.get("subModals")
+                if isinstance(raw_sm, dict):
+                    fm = raw_sm.get("fusion") if isinstance(raw_sm.get("fusion"), dict) else {}
+                    em = raw_sm.get("enhance") if isinstance(raw_sm.get("enhance"), dict) else {}
+                    hm = raw_sm.get("heal") if isinstance(raw_sm.get("heal"), dict) else {}
+                    f_selected = tuple(
+                        sorted(
+                            _extract_int(s, "giftId", "gift_id", "id", default=0)
+                            for s in (fm.get("ownedSlots") or [])
+                            if isinstance(s, dict) and s.get("isSelected") is True
+                        )
+                    )
+                    submodal_fp = (
+                        bool(fm.get("active")),
+                        bool(fm.get("confirmActive")),
+                        bool(fm.get("keywordSelectActive")),
+                        _extract_str(fm, "selectedKeyword", "selected_keyword"),
+                        f_selected,
+                        bool(em.get("active")),
+                        bool(em.get("confirmActive")),
+                        _extract_int(em, "selectedGiftId", "selected_gift_id", default=0),
+                        bool(hm.get("active")),
+                        bool(hm.get("personalitySelectActive")),
+                    )
                 fingerprint: Any = (
                     floor,
                     phase,
@@ -2594,6 +3002,7 @@ class MirrorDungeonRunner:
                     shop_refresh_count,
                     owned_gift_count,
                     open_popups_fp,
+                    submodal_fp,
                 )
             else:
                 fingerprint = (floor, phase, active_panel, current_node_id, tuple(remain_events))
@@ -2618,8 +3027,10 @@ class MirrorDungeonRunner:
 
             # 7. Combat
             if is_battle_playback:
+                cur_encounter = _extract_str(mirror, "currentEncounter", "current_encounter", default="").upper()
+                is_boss = cur_encounter == "BOSS"
                 try:
-                    battle_res = self._handle_battle(team, floor)
+                    battle_res = self._handle_battle(team, floor, is_boss=is_boss)
                 except BridgeBusyError:
                     battle_res = None
                 if battle_res == "stopped":

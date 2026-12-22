@@ -12,6 +12,7 @@ from limbud_assist.mirror.policies import (
     choose_start_buffs,
     choose_theme_pack,
     evaluate_clash_guard,
+    evaluate_ego_policy,
     evaluate_md_exit_reward,
 )
 
@@ -232,6 +233,93 @@ def test_evaluate_clash_guard_modes():
     defend = evaluate_clash_guard(battle, "defend_hopeless")
     assert defend["action"] == "defend"
     assert defend["sinner_ids"] == [3, 5]
+
+
+def test_evaluate_ego_policy_modes_and_safety() -> None:
+    battle = {
+        "round": 1,
+        "allies": [
+            {
+                "sinnerId": 1,
+                "mp": 10,
+                "isDead": False,
+                "egos": [
+                    {"egoId": 20101, "isDefault": True, "canEquipAwaken": True, "canEquipOverclock": True},
+                    {"egoId": 20105, "isDefault": False, "canEquipAwaken": True, "canEquipOverclock": True},
+                ],
+            },
+            {
+                "sinnerId": 3,
+                "mp": 25,
+                "isDead": False,
+                "egos": [
+                    {"egoId": 20301, "isDefault": True, "canEquipAwaken": False, "canEquipOverclock": True},
+                ],
+            },
+            {
+                "sinnerId": 5,
+                "mp": 20,
+                "isDead": False,
+                "egos": [
+                    {"egoId": 20501, "isDefault": True, "canEquipAwaken": True, "canEquipOverclock": False},
+                    {"egoId": 20509, "isDefault": False, "canEquipAwaken": False, "canEquipOverclock": True},
+                ],
+            },
+            {
+                "sinnerId": 7,
+                "mp": 45,
+                "isDead": True,
+                "egos": [
+                    {"egoId": 20701, "isDefault": False, "canEquipAwaken": True, "canEquipOverclock": True},
+                ],
+            },
+        ],
+        "clashes": [
+            {"sinnerId": 1, "winrate": "HOPELESS"},
+            {"sinnerId": 3, "winrate": "IMPOSSIBLE"},
+        ],
+    }
+
+    # off -> empty
+    assert evaluate_ego_policy(battle, "off", is_boss=True) == []
+
+    # boss_turn1 -> skips non-boss and round != 1; skips dead sinner 7 and non-awaken sinner 3; picks highest mp ready (sinner 5)
+    assert evaluate_ego_policy(battle, "boss_turn1", is_boss=False) == []
+    assert evaluate_ego_policy({**battle, "round": 2}, "boss_turn1", is_boss=True) == []
+    boss_actions = evaluate_ego_policy(battle, "boss_turn1", is_boss=True)
+    assert len(boss_actions) == 1
+    assert boss_actions[0]["action"] == "ego"
+    assert boss_actions[0]["sinner_id"] == 5
+    # Prefers ready default 20501 over unready non-default 20509 (never auto-overclocks)
+    assert boss_actions[0]["ego_id"] == 20501
+
+    # clash_rescue -> rescues sinner 1 with non-default 20105; skips sinner 3 (canEquipAwaken=False even though overclock=True)
+    rescue_actions = evaluate_ego_policy(battle, "clash_rescue", is_boss=False)
+    assert len(rescue_actions) == 1
+    assert rescue_actions[0]["action"] == "ego"
+    assert rescue_actions[0]["sinner_id"] == 1
+    assert rescue_actions[0]["ego_id"] == 20105
+
+    # both -> clash_rescue (1) + boss_turn1 (5), deduplicated by sinner_id
+    both_actions = evaluate_ego_policy(battle, "both", is_boss=True)
+    assert [(a["sinner_id"], a["ego_id"]) for a in both_actions] == [(1, 20105), (5, 20501)]
+
+    # Deduplication check: if highest MP ready ally is also the only threatened sinner, emitted once
+    dedup_battle = {
+        "round": 1,
+        "allies": [
+            {
+                "sinnerId": 1,
+                "mp": 30,
+                "isDead": False,
+                "egos": [{"egoId": 20105, "isDefault": False, "canEquipAwaken": True}],
+            }
+        ],
+        "clashes": [{"sinnerId": 1, "winrate": "IMPOSSIBLE"}],
+    }
+    dedup_actions = evaluate_ego_policy(dedup_battle, "both", is_boss=True)
+    assert len(dedup_actions) == 1
+    assert (dedup_actions[0]["sinner_id"], dedup_actions[0]["ego_id"]) == (1, 20105)
 
 
 def test_evaluate_md_exit_reward_thresholds() -> None:

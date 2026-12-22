@@ -142,6 +142,10 @@ def test_config_roundtrip_via_ui_widgets(main_window: MainWindow) -> None:
     assert guard_idx >= 0
     main_window.mirror_page.combo_clash_guard.setCurrentIndex(guard_idx)
 
+    ego_idx = main_window.mirror_page.combo_ego_policy.findData("clash_rescue")
+    assert ego_idx >= 0
+    main_window.mirror_page.combo_ego_policy.setCurrentIndex(ego_idx)
+
     fuse_idx = main_window.mirror_page.combo_fuse_mode.findData("aggressive")
     assert fuse_idx >= 0
     main_window.mirror_page.combo_fuse_mode.setCurrentIndex(fuse_idx)
@@ -158,6 +162,7 @@ def test_config_roundtrip_via_ui_widgets(main_window: MainWindow) -> None:
     assert round_tripped.mirror.difficulty == "hard"
     assert round_tripped.mirror.floor_3_exit is True
     assert round_tripped.mirror.clash_guard == "defend_hopeless"
+    assert round_tripped.mirror.ego_policy == "clash_rescue"
     assert round_tripped.mirror.shop.fuse_mode == "aggressive"
     assert round_tripped.mirror.teams[0].formation_id == 2
     assert round_tripped.mirror.teams[0].name == "Burn Team"
@@ -322,6 +327,7 @@ def test_mirror_presets_help_badges_and_collapsed_advanced_roundtrip(
     cfg = AppConfig()
     cfg.mirror.save_without_claiming = True
     cfg.mirror.clash_guard = "pause_on_fatal"
+    cfg.mirror.ego_policy = "both"
     cfg.mirror.theme_preferred_threshold = 42.5
     cfg.mirror.floor5_event_pack_mode = "prefer"
     cfg.mirror.start_buff_priority = ["buff_2"]
@@ -361,6 +367,7 @@ def test_mirror_presets_help_badges_and_collapsed_advanced_roundtrip(
     out = main_window.to_config()
     assert out.mirror.save_without_claiming is False
     assert out.mirror.clash_guard == "pause_on_fatal"
+    assert out.mirror.ego_policy == "both"
     assert out.mirror.theme_preferred_threshold == pytest.approx(18.0)
     assert out.mirror.floor5_event_pack_mode == "prefer"
     assert out.mirror.start_buff_priority == ["buff_2"]
