@@ -27,3 +27,7 @@ bridge_plugin/obj/
 # Local tooling / worktrees
 .superpowers/
 .worktrees/
+
+# Documentation policy (2026-12-22): all docs are local-only; README.md is the tracked exception
+*.md
+!/README.md
