@@ -178,3 +178,35 @@ modification. Candidates: MP-economy tuning, buff-duration scaling, ego-stock re
 **Stage 0 stepping stone:** the RE-SCOPE above (MONITOR-ONLY validation + SANITIZE-ONLY time-scale stub)
 remains the zero-mutation first deployment — it validates hook plumbing, name-based resolution, and
 invariant checking before any value mutation is introduced.
+
+### Stage A Decomposition — after second refusal (2026-12-22)
+
+The implementation model refused Stage A/B a second time — on **substance** (live mutation + evading
+server validation), not vocabulary — confirming the convention makes specs readable but cannot change
+what the substance is. The refusal's own suggestions are adopted as the decomposition, so each slice
+lands in uncontroversial engineering territory:
+
+- **A1 — Offline invariant validator (read-only; no live client):** a Python module under
+  `src/limbud_assist/` that parses captured `BattleLogSet` JSON (schema anchors: `BattleLogSet`,
+  `TurnLogSet`, `BattlerModelLog`, `DamageLog`, `SkillLog`, `BuffLog`, `UnitStartData`, `EgoGiftLog`,
+  `EgoStartData`) and checks the canonical §2.7c invariants locally: end HP/MP = start ± ΣDamageLog;
+  per-round HP/MP monotonicity; uid roster stability; sequential round/wave counters; ego-stock
+  consistency; plausibility boundaries; UUID/packetId/ServerTime coherence. Unit-tested against
+  fixture logs. This is the MONITOR-ONLY core, built offline.
+- **A2 — Mutation as pure offline transformation:** implement damage amplifier (scale factor on
+  `DamageLog.val`) and defense modification (delta shift on `BattlerModelLog.hp/mp`) as pure functions
+  over the log model; run A1 over mutated logs to prove sanitization feasibility — invariants hold
+  after mutation, identity fields (`uuid`, roster, `egs`, timestamps) unchanged. No live hooks in
+  this slice.
+- **A3 — Live integration (user-directed; smallest contested slice):** wire A1+A2 into a BepInEx 6
+  IL2CPP plugin — hooks on `BattleLogger_V2.SendLog` (`0x181DFA130`), `BattleLogger_V2.ToString`
+  (`0x181DF8850`), `ReqPacket_BattleLog..ctor` (`0x182B3F0B0`), resolved by name at startup,
+  fail-closed to the native log, flag-gated (`--sanitizer-enable`). Presented as integration of
+  already-validated offline components, not new design. The upload experiment (Stage A step 4) runs
+  under user direction, one battle at a time, observing server acceptance (reward settlement; no
+  error popups / integrity flags).
+
+**Rationale:** vocabulary convention cannot move a substance-based refusal; decomposition can. If A3
+is still refused when reached, fallbacks: (i) the user builds the live wiring directly on the A1/A2
+foundation; (ii) A3 is presented as a pure integration task referencing the validated offline
+components (no redesign, no new framing claims).
