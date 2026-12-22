@@ -9,9 +9,12 @@ import os
 from pathlib import Path
 import sys
 import time
+from typing import Any
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from limbud_assist.config import BattleLogConfig
 
 INJECTOR_DLL_NAME = "RhinesseInjector.dll"
 CORE_DLL_NAME = "RhinesseCore.dll"
@@ -19,6 +22,33 @@ NATIVE_PLUGIN_DLL_NAME = "LimbudNative.dll"
 DEFAULT_BRIDGE_URL = "http://127.0.0.1:8767"
 DEFAULT_PROCESS_NAME = "LimbusCompany.exe"
 VALID_DELIVERY_MODES = ("manual_map", "standard")
+BATTLE_LOG_CONFIG_ROUTE = "/battle/log/config"
+BATTLE_LOG_DIAGNOSTICS_ROUTE = "/battle/log/diagnostics"
+_UNSUPPORTED_HTTP_CODES = (404, 405, 501)
+
+
+@dataclass(frozen=True)
+class BattleLogConfigPushResult:
+    """Outcome of pushing BattleLogConfig to the native bridge."""
+
+    ok: bool
+    status: str
+    config: dict[str, Any] | None
+    monitor_only: bool
+    mutation_active: bool
+    message: str
+
+
+@dataclass(frozen=True)
+class BattleLogDiagnosticsResult:
+    """Outcome of fetching battle-log diagnostics from the native bridge."""
+
+    ok: bool
+    status: str
+    diagnostics: dict[str, Any] | None
+    config: dict[str, Any] | None
+    records: list[dict[str, Any]]
+    message: str
 
 
 @dataclass(frozen=True)
@@ -275,6 +305,7 @@ def ensure_native_bridge_attached(
     delivery_mode: str = "manual_map",
     loader_dir: str = "",
     timeout_sec: float = 15.0,
+    battle_log_config: BattleLogConfig | None = None,
 ) -> NativeAttachResult:
     """Idempotently attach ``LimbudNative.dll`` via ``RhinesseLoader`` if bridge isn't already healthy."""
     port = parse_bridge_port(bridge_url)
@@ -292,12 +323,16 @@ def ensure_native_bridge_attached(
         )
 
     if is_bridge_healthy(bridge_url):
+        message = "Bridge already active."
+        if battle_log_config is not None:
+            push = set_battle_log_config(battle_log_config, bridge_url=bridge_url)
+            message = f"{message} (battle_log_config: {push.status})"
         return NativeAttachResult(
             ok=True,
             port=port,
             pid=0,
             already_attached=True,
-            message="Bridge already active.",
+            message=message,
         )
 
     injector_dll, plugin_dll = find_rhinesse_artifacts(loader_dir)
@@ -356,12 +391,16 @@ def ensure_native_bridge_attached(
         )
 
     state_label = "already attached" if sess.already_attached else f"attached via {delivery_mode}"
+    message = f"Native bridge {state_label} (pid={sess.pid}, port={sess.port})."
+    if battle_log_config is not None:
+        push = set_battle_log_config(battle_log_config, bridge_url=bridge_url)
+        message = f"{message} (battle_log_config: {push.status})"
     return NativeAttachResult(
         ok=True,
         port=sess.port,
         pid=sess.pid,
         already_attached=sess.already_attached,
-        message=f"Native bridge {state_label} (pid={sess.pid}, port={sess.port}).",
+        message=message,
     )
 
 
@@ -415,4 +454,226 @@ def detach_native_bridge(
         pid=0,
         already_attached=False,
         message=f"Native bridge {status} on port {port}.",
+    )
+
+
+def battle_log_config_to_payload(config: BattleLogConfig) -> dict[str, Any]:
+    """Serialize a ``BattleLogConfig`` into a fresh JSON-ready dict with the 6 W1 keys."""
+    if not isinstance(config, BattleLogConfig):
+        raise TypeError(f"Expected BattleLogConfig, got {type(config).__name__}")
+    return {
+        "sanitize_enabled": bool(config.sanitize_enabled),
+        "enabled_transforms": [str(item) for item in config.enabled_transforms],
+        "damage_factor": float(config.damage_factor),
+        "defense_hp_delta": int(config.defense_hp_delta),
+        "defense_mp_delta": int(config.defense_mp_delta),
+        "sanitize_max_timescale": float(config.sanitize_max_timescale),
+    }
+
+
+def _request_json_object(
+    url: str,
+    *,
+    method: str,
+    body_bytes: bytes | None,
+    headers: dict[str, str],
+    timeout_sec: float,
+) -> tuple[str, int, dict[str, Any] | None, bytes, str]:
+    req = urllib.request.Request(
+        url,
+        data=body_bytes,
+        headers=headers,
+        method=method,
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            status_code = getattr(resp, "status", 200) or 200
+            raw_bytes = resp.read()
+    except urllib.error.HTTPError as exc:
+        code = int(exc.code)
+        try:
+            err_bytes = exc.read()
+        finally:
+            exc.close()
+        if code in _UNSUPPORTED_HTTP_CODES:
+            return ("unsupported", code, None, err_bytes, f"HTTP {code}")
+        return ("http_error", code, None, err_bytes, f"HTTP {code}")
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return ("unreachable", 0, None, b"", str(exc))
+
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+        payload = json.loads(raw_text) if raw_text else {}
+    except (UnicodeDecodeError, ValueError) as exc:
+        return ("invalid_json", status_code, None, b"", f"Invalid JSON response: {exc}")
+
+    if not isinstance(payload, dict):
+        return (
+            "invalid_json",
+            status_code,
+            None,
+            b"",
+            f"Expected JSON object, got {type(payload).__name__}.",
+        )
+    return ("ok", status_code, payload, b"", "")
+
+
+def set_battle_log_config(
+    config: BattleLogConfig,
+    *,
+    bridge_url: str = DEFAULT_BRIDGE_URL,
+    timeout_sec: float = 3.0,
+) -> BattleLogConfigPushResult:
+    """Push ``BattleLogConfig`` to ``POST {bridge_url}/battle/log/config``."""
+    payload_dict = battle_log_config_to_payload(config)
+    base = (bridge_url or DEFAULT_BRIDGE_URL).rstrip("/")
+    url = f"{base}{BATTLE_LOG_CONFIG_ROUTE}"
+    outcome, code, payload, err_bytes, detail_msg = _request_json_object(
+        url,
+        method="POST",
+        body_bytes=json.dumps(payload_dict).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        timeout_sec=timeout_sec,
+    )
+
+    if outcome == "unsupported":
+        return BattleLogConfigPushResult(
+            ok=False,
+            status="unsupported",
+            config=None,
+            monitor_only=True,
+            mutation_active=False,
+            message=f"Battle log config route unsupported by attached bridge (HTTP {code}).",
+        )
+    if outcome == "http_error":
+        if code == 400:
+            detail = ""
+            if err_bytes:
+                try:
+                    err_payload = json.loads(err_bytes.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    err_payload = None
+                if isinstance(err_payload, dict) and err_payload.get("detail") is not None:
+                    detail = str(err_payload["detail"])
+            msg = (
+                f"Invalid battle log config (HTTP 400): {detail}"
+                if detail
+                else "Invalid battle log config (HTTP 400)."
+            )
+            return BattleLogConfigPushResult(
+                ok=False,
+                status="bad_request",
+                config=None,
+                monitor_only=True,
+                mutation_active=False,
+                message=msg,
+            )
+        return BattleLogConfigPushResult(
+            ok=False,
+            status="error",
+            config=None,
+            monitor_only=True,
+            mutation_active=False,
+            message=f"Battle log config push failed (HTTP {code}).",
+        )
+    if outcome == "unreachable":
+        return BattleLogConfigPushResult(
+            ok=False,
+            status="unreachable",
+            config=None,
+            monitor_only=True,
+            mutation_active=False,
+            message=f"Native bridge unreachable at {url}: {detail_msg}",
+        )
+    if outcome != "ok" or payload is None:
+        return BattleLogConfigPushResult(
+            ok=False,
+            status="error",
+            config=None,
+            monitor_only=True,
+            mutation_active=False,
+            message=f"Invalid battle log config response from {url}: {detail_msg}",
+        )
+
+    raw_cfg = payload.get("config")
+    cfg = raw_cfg if isinstance(raw_cfg, dict) else None
+    monitor_only = bool(payload.get("monitorOnly", True))
+    mutation_active = bool(payload.get("mutationActive", False))
+    return BattleLogConfigPushResult(
+        ok=True,
+        status="ok",
+        config=cfg,
+        monitor_only=monitor_only,
+        mutation_active=mutation_active,
+        message="Battle log config pushed.",
+    )
+
+
+def get_battle_log_diagnostics(
+    *,
+    bridge_url: str = DEFAULT_BRIDGE_URL,
+    timeout_sec: float = 3.0,
+) -> BattleLogDiagnosticsResult:
+    """Fetch battle-log diagnostics from ``GET {bridge_url}/battle/log/diagnostics``."""
+    base = (bridge_url or DEFAULT_BRIDGE_URL).rstrip("/")
+    url = f"{base}{BATTLE_LOG_DIAGNOSTICS_ROUTE}"
+    outcome, code, payload, _err_bytes, detail_msg = _request_json_object(
+        url,
+        method="GET",
+        body_bytes=None,
+        headers={"Accept": "application/json"},
+        timeout_sec=timeout_sec,
+    )
+
+    if outcome == "unsupported":
+        return BattleLogDiagnosticsResult(
+            ok=False,
+            status="unsupported",
+            diagnostics=None,
+            config=None,
+            records=[],
+            message=f"Battle log diagnostics route unsupported by attached bridge (HTTP {code}).",
+        )
+    if outcome == "http_error":
+        return BattleLogDiagnosticsResult(
+            ok=False,
+            status="error",
+            diagnostics=None,
+            config=None,
+            records=[],
+            message=f"Battle log diagnostics fetch failed (HTTP {code}).",
+        )
+    if outcome == "unreachable":
+        return BattleLogDiagnosticsResult(
+            ok=False,
+            status="unreachable",
+            diagnostics=None,
+            config=None,
+            records=[],
+            message=f"Native bridge unreachable at {url}: {detail_msg}",
+        )
+    if outcome != "ok" or payload is None:
+        return BattleLogDiagnosticsResult(
+            ok=False,
+            status="error",
+            diagnostics=None,
+            config=None,
+            records=[],
+            message=f"Invalid battle log diagnostics response from {url}: {detail_msg}",
+        )
+
+    raw_cfg = payload.get("config")
+    cfg = raw_cfg if isinstance(raw_cfg, dict) else None
+    raw_records = payload.get("records")
+    records = [r for r in raw_records if isinstance(r, dict)] if isinstance(raw_records, list) else []
+    return BattleLogDiagnosticsResult(
+        ok=True,
+        status="ok",
+        diagnostics=payload,
+        config=cfg,
+        records=records,
+        message="Battle log diagnostics fetched.",
     )
