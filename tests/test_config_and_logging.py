@@ -19,6 +19,9 @@ def test_default_config_enforces_lunacy_and_floor_safety() -> None:
     cfg = AppConfig()
     assert cfg.bridge.execution_mode == "direct_bridge"
     assert cfg.bridge.port == 8767
+    assert cfg.bridge.loader_dir == ""
+    assert cfg.bridge.delivery_mode == "manual_map"
+    assert cfg.bridge.auto_attach is True
     assert cfg.enkephalin.lunacy_refill_limit == 0
     assert cfg.enkephalin.allow_enkephalin_box is False
     assert cfg.mirror.floor_3_exit is False
@@ -35,7 +38,14 @@ def test_load_config_sanitizes_corrupt_and_unsafe_values(tmp_path: Path) -> None
     p.write_text(
         yaml.safe_dump(
             {
-                "bridge": {"execution_mode": "ocr_hack", "time_scale": 99.0, "port": 12},
+                "bridge": {
+                    "execution_mode": "ocr_hack",
+                    "time_scale": 99.0,
+                    "port": 12,
+                    "loader_dir": 123,
+                    "delivery_mode": "dll_hijack",
+                    "auto_attach": "yes",
+                },
                 "enkephalin": {
                     "lunacy_refill_limit": 99,
                     "reserve_enkephalin": -50,
@@ -65,6 +75,9 @@ def test_load_config_sanitizes_corrupt_and_unsafe_values(tmp_path: Path) -> None
     assert cfg.bridge.execution_mode == "direct_bridge"
     assert cfg.bridge.time_scale == 10.0
     assert cfg.bridge.port == 8767
+    assert cfg.bridge.loader_dir == ""
+    assert cfg.bridge.delivery_mode == "manual_map"
+    assert cfg.bridge.auto_attach is True
     assert cfg.enkephalin.lunacy_refill_limit == 3
     assert cfg.enkephalin.reserve_enkephalin == 0
     assert cfg.enkephalin.allow_enkephalin_box is False
@@ -110,6 +123,9 @@ def test_load_config_sanitizes_corrupt_and_unsafe_values(tmp_path: Path) -> None
 
 def test_save_and_reload_roundtrip_and_logger_source_tags(tmp_path: Path) -> None:
     cfg = AppConfig()
+    cfg.bridge.loader_dir = "C:/RhinesseLoader"
+    cfg.bridge.delivery_mode = "standard"
+    cfg.bridge.auto_attach = False
     cfg.mirror.run_count = 3
     cfg.mirror.difficulty = "hard"
     cfg.mirror.ego_policy = "both"
@@ -118,6 +134,9 @@ def test_save_and_reload_roundtrip_and_logger_source_tags(tmp_path: Path) -> Non
     p = tmp_path / "config.yaml"
     save_config(cfg, p)
     reloaded = load_config(p)
+    assert reloaded.bridge.loader_dir == "C:/RhinesseLoader"
+    assert reloaded.bridge.delivery_mode == "standard"
+    assert reloaded.bridge.auto_attach is False
     assert reloaded.mirror.run_count == 3
     assert reloaded.mirror.difficulty == "hard"
     assert reloaded.mirror.ego_policy == "both"

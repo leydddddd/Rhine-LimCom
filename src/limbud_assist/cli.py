@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 import argparse
 from collections.abc import Mapping
 import glob
@@ -20,6 +21,7 @@ from limbud_assist.battle_log import (
     validate_battle_log,
 )
 from limbud_assist.bridge.client import BridgeError, DirectBridgeClient, DryRunBridgeClient
+from limbud_assist.bridge.native_bridge import detach_native_bridge, ensure_native_bridge_attached
 from limbud_assist.config import AppConfig, load_config
 from limbud_assist.logging_setup import AssistLogger
 from limbud_assist.masterdb.loader import MasterDB
@@ -36,6 +38,16 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=default_config_path(),
         help="Path to config.yaml (default: repository config.yaml).",
+    )
+    parser.add_argument(
+        "--attach",
+        action="store_true",
+        help="Attach LimbudNative.dll via RhinesseLoader to running LimbusCompany.exe and print JSON result.",
+    )
+    parser.add_argument(
+        "--detach",
+        action="store_true",
+        help="Detach the active RhinesseLoader session via POST /core/detach and print JSON result.",
     )
     parser.add_argument(
         "--health",
@@ -85,6 +97,22 @@ def _make_direct_client(cfg: AppConfig, logger: AssistLogger | None = None) -> D
     )
 
 
+def _run_attach(cfg: AppConfig) -> int:
+    res = ensure_native_bridge_attached(
+        bridge_url=f"http://127.0.0.1:{cfg.bridge.port}",
+        delivery_mode=cfg.bridge.delivery_mode,
+        loader_dir=cfg.bridge.loader_dir,
+    )
+    print(json.dumps(asdict(res), indent=2))
+    return 0 if res.ok else 1
+
+
+def _run_detach(cfg: AppConfig) -> int:
+    res = detach_native_bridge(bridge_url=f"http://127.0.0.1:{cfg.bridge.port}")
+    print(json.dumps(asdict(res), indent=2))
+    return 0 if res.ok else 1
+
+
 def _run_health(cfg: AppConfig) -> int:
     client = _make_direct_client(cfg)
     try:
@@ -124,8 +152,19 @@ def _run_sync_masterdb(cfg: AppConfig) -> int:
 
 def _run_mode(mode: str, cfg: AppConfig, *, force_dry_run: bool) -> int:
     logger = AssistLogger(log_dir=default_log_dir(), on_line=print)
-    raw_client = _make_direct_client(cfg, logger=logger)
     use_dry_run = force_dry_run or cfg.bridge.execution_mode == "dry_run"
+    if not use_dry_run and cfg.bridge.auto_attach:
+        attach_res = ensure_native_bridge_attached(
+            bridge_url=f"http://127.0.0.1:{cfg.bridge.port}",
+            delivery_mode=cfg.bridge.delivery_mode,
+            loader_dir=cfg.bridge.loader_dir,
+        )
+        if attach_res.ok:
+            logger.info("Bridge", attach_res.message)
+        else:
+            logger.error("Bridge", attach_res.message)
+            return 1
+    raw_client = _make_direct_client(cfg, logger=logger)
     client: DirectBridgeClient | DryRunBridgeClient = (
         DryRunBridgeClient(raw_client, logger=logger) if use_dry_run else raw_client
     )
@@ -296,6 +335,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from limbud_assist.ui.app import launch_ui
 
         return launch_ui(config_path=args.config)
+    if args.attach:
+        return _run_attach(cfg)
+    if args.detach:
+        return _run_detach(cfg)
     if args.health:
         return _run_health(cfg)
     if args.sync_masterdb:

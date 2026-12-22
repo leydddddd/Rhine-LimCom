@@ -122,6 +122,9 @@ def test_config_roundtrip_via_ui_widgets(main_window: MainWindow) -> None:
         TeamProfile(formation_id=2, name="Burn Team", primary_archetype="Burn", deploy_count=6)
     ]
     initial.bridge.time_scale = 2.0
+    initial.bridge.loader_dir = ""
+    initial.bridge.delivery_mode = "manual_map"
+    initial.bridge.auto_attach = True
 
     main_window.load_from_config(initial)
 
@@ -151,6 +154,11 @@ def test_config_roundtrip_via_ui_widgets(main_window: MainWindow) -> None:
     main_window.mirror_page.combo_fuse_mode.setCurrentIndex(fuse_idx)
 
     main_window.settings_page.spin_time_scale.setValue(7.5)
+    std_idx = main_window.settings_page.combo_delivery_mode.findData("standard")
+    assert std_idx >= 0
+    main_window.settings_page.combo_delivery_mode.setCurrentIndex(std_idx)
+    main_window.settings_page.chk_auto_attach.setChecked(False)
+    main_window.settings_page.edit_loader_dir.setText("C:/CustomLoader")
 
     round_tripped = main_window.to_config()
     assert round_tripped.enkephalin.reserve_enkephalin == 65
@@ -167,6 +175,9 @@ def test_config_roundtrip_via_ui_widgets(main_window: MainWindow) -> None:
     assert round_tripped.mirror.teams[0].formation_id == 2
     assert round_tripped.mirror.teams[0].name == "Burn Team"
     assert round_tripped.bridge.time_scale == pytest.approx(7.5)
+    assert round_tripped.bridge.delivery_mode == "standard"
+    assert round_tripped.bridge.auto_attach is False
+    assert round_tripped.bridge.loader_dir == "C:/CustomLoader"
 
     # Verify clamped spinbox range for Lunacy refill cap (0..3) and Bridge speed (1.0..10.0)
     assert main_window.main_page.spin_lunacy_refill_limit.minimum() == 0
@@ -498,4 +509,21 @@ def test_update_account_status_live_nested_and_legacy_flat(main_window: MainWind
     assert page.mail_label.text() == "3"
     assert page.md_bonus_label.text() == "2"
     assert page.active_md_label.text() == "In Progress"
+
+
+def test_settings_native_loader_signals_wired(main_window: MainWindow) -> None:
+    from limbud_assist.bridge.native_bridge import NativeAttachResult
+
+    ok_res = NativeAttachResult(ok=True, port=8767, pid=999, already_attached=False, message="Attached OK")
+    with patch("limbud_assist.ui.app.ensure_native_bridge_attached", return_value=ok_res) as mock_attach, \
+         patch.object(main_window, "_on_check_health") as mock_health:
+        main_window.settings_page.attach_bridge_btn.click()
+    mock_attach.assert_called_once()
+    mock_health.assert_called_once()
+
+    with patch("limbud_assist.ui.app.detach_native_bridge", return_value=ok_res) as mock_detach, \
+         patch.object(main_window, "_on_check_health") as mock_health:
+        main_window.settings_page.detach_bridge_btn.click()
+    mock_detach.assert_called_once()
+    mock_health.assert_called_once()
 

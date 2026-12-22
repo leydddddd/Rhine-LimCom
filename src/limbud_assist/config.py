@@ -10,6 +10,7 @@ from typing import Any
 import yaml
 
 VALID_EXECUTION_MODES = ("direct_bridge", "dry_run")
+VALID_DELIVERY_MODES = ("manual_map", "standard")
 VALID_CLASH_GUARDS = ("off", "pause_on_fatal", "defend_hopeless")
 VALID_EGO_POLICIES = ("off", "boss_turn1", "clash_rescue", "both")
 VALID_FUSE_MODES = ("system_only", "aggressive", "off")
@@ -64,6 +65,9 @@ class BridgeConfig:
     pause_hotkey: str = "F8"
     stop_hotkey: str = "F9"
     game_dir: str = ""
+    loader_dir: str = ""
+    delivery_mode: str = "manual_map"
+    auto_attach: bool = True
 
 
 @dataclass
@@ -256,6 +260,9 @@ def _sanitize_bridge(raw: dict[str, Any]) -> BridgeConfig:
         pause_hotkey=_safe_str(raw.get("pause_hotkey"), defaults.pause_hotkey, allow_empty=False),
         stop_hotkey=_safe_str(raw.get("stop_hotkey"), defaults.stop_hotkey, allow_empty=False),
         game_dir=_safe_str(raw.get("game_dir"), defaults.game_dir),
+        loader_dir=_safe_str(raw.get("loader_dir"), defaults.loader_dir),
+        delivery_mode=_safe_enum(raw.get("delivery_mode"), VALID_DELIVERY_MODES, defaults.delivery_mode),
+        auto_attach=_safe_bool(raw.get("auto_attach"), defaults.auto_attach),
     )
 
 

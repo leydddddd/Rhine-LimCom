@@ -9,6 +9,9 @@ bridge:
   pause_hotkey: F8
   stop_hotkey: F9
   game_dir: ""
+  loader_dir: ""
+  delivery_mode: manual_map
+  auto_attach: true
 
 enkephalin:
   convert_modules: true

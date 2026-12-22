@@ -31,6 +31,10 @@ from limbud_assist.bridge.installer import (
     install_bridge_plugin,
     uninstall_bridge_plugin,
 )
+from limbud_assist.bridge.native_bridge import (
+    detach_native_bridge,
+    ensure_native_bridge_attached,
+)
 from limbud_assist.config import AppConfig, load_config, save_config
 from limbud_assist.logging_setup import AssistLogger
 from limbud_assist.masterdb.loader import MasterDB
@@ -405,6 +409,8 @@ class MainWindow(QMainWindow):
         self.settings_page.sync_masterdb_requested.connect(self._on_sync_masterdb)
         self.settings_page.install_bridge_requested.connect(self._on_install_bridge)
         self.settings_page.uninstall_bridge_requested.connect(self._on_uninstall_bridge)
+        self.settings_page.attach_bridge_requested.connect(self._on_attach_bridge)
+        self.settings_page.detach_bridge_requested.connect(self._on_detach_bridge)
 
     def select_nav_tab(self, index: int) -> None:
         """Switch center stacked page, nav button highlight, and context-aware Start CTA."""
@@ -605,6 +611,30 @@ class MainWindow(QMainWindow):
         else:
             self._logger.error("Installer", res.message)
         self.settings_page.refresh_installer_status()
+
+    def _on_attach_bridge(self) -> None:
+        cfg = self.to_config()
+        res = ensure_native_bridge_attached(
+            bridge_url=f"http://127.0.0.1:{cfg.bridge.port}",
+            delivery_mode=cfg.bridge.delivery_mode,
+            loader_dir=cfg.bridge.loader_dir,
+        )
+        if res.ok:
+            self._logger.info("NativeBridge", res.message)
+        else:
+            self._logger.error("NativeBridge", res.message)
+        self.settings_page.refresh_native_status()
+        self._on_check_health()
+
+    def _on_detach_bridge(self) -> None:
+        cfg = self.to_config()
+        res = detach_native_bridge(bridge_url=f"http://127.0.0.1:{cfg.bridge.port}")
+        if res.ok:
+            self._logger.info("NativeBridge", res.message)
+        else:
+            self._logger.error("NativeBridge", res.message)
+        self.settings_page.refresh_native_status()
+        self._on_check_health()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
         if self._worker is not None and self._worker.isRunning():

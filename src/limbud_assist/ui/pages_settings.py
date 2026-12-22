@@ -7,6 +7,7 @@ from typing import Any
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from limbud_assist.bridge.installer import detect_game_dir, inspect_bepinex_status
+from limbud_assist.bridge.native_bridge import inspect_native_loader_status
 from limbud_assist.config import AppConfig
 from limbud_assist.ui.theme import apply_no_focus, make_section_card
 from limbud_assist.ui.widgets import NoWheelComboBox
@@ -84,6 +86,8 @@ class SettingsTabPage(QWidget):
     sync_masterdb_requested = Signal()
     install_bridge_requested = Signal()
     uninstall_bridge_requested = Signal()
+    attach_bridge_requested = Signal()
+    detach_bridge_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -98,6 +102,7 @@ class SettingsTabPage(QWidget):
 
         layout.addWidget(self._build_config_card(content))
         layout.addWidget(self._build_bridge_card(content))
+        layout.addWidget(self._build_native_loader_card(content))
         layout.addWidget(self._build_installer_card(content))
         layout.addStretch(1)
 
@@ -185,6 +190,61 @@ class SettingsTabPage(QWidget):
         body.addLayout(health_row)
         return card
 
+    def _build_native_loader_card(self, parent: QWidget) -> QFrame:
+        card, body = make_section_card("Native Loader (RhinesseLoader)", parent)
+        form = QFormLayout()
+        form.setContentsMargins(0, 2, 0, 2)
+        form.setSpacing(6)
+
+        self.combo_delivery_mode = NoWheelComboBox(card)
+        self.combo_delivery_mode.addItem("Manual Map (Stealth)", "manual_map")
+        self.combo_delivery_mode.addItem("Standard LoadLibrary", "standard")
+
+        self.chk_auto_attach = QCheckBox("Auto-Attach Native Bridge on Run", card)
+
+        loader_dir_row = QHBoxLayout()
+        loader_dir_row.setContentsMargins(0, 0, 0, 0)
+        loader_dir_row.setSpacing(6)
+        self.edit_loader_dir = QLineEdit(card)
+        self.edit_loader_dir.setPlaceholderText("Optional path to RhinesseLoader (auto-detected if blank)...")
+        self.edit_loader_dir.textChanged.connect(self.refresh_native_status)
+        loader_dir_row.addWidget(self.edit_loader_dir, 1)
+
+        self.browse_loader_dir_btn = QPushButton("Browse...", card)
+        self.browse_loader_dir_btn.setObjectName("ActionSecondary")
+        apply_no_focus(self.browse_loader_dir_btn)
+        self.browse_loader_dir_btn.clicked.connect(self._on_browse_loader_dir)
+        loader_dir_row.addWidget(self.browse_loader_dir_btn)
+
+        form.addRow("Delivery Mode:", self.combo_delivery_mode)
+        form.addRow("", self.chk_auto_attach)
+        form.addRow("RhinesseLoader Dir:", loader_dir_row)
+        body.addLayout(form)
+
+        self.native_status_label = QLabel("Checking native loader artifacts...", card)
+        self.native_status_label.setObjectName("MonoStat")
+        self.native_status_label.setWordWrap(True)
+        body.addWidget(self.native_status_label)
+
+        action_row = QHBoxLayout()
+        action_row.setContentsMargins(0, 4, 0, 0)
+        action_row.setSpacing(6)
+
+        self.attach_bridge_btn = QPushButton("Attach Native Bridge", card)
+        self.attach_bridge_btn.setObjectName("ActionPrimary")
+        self.detach_bridge_btn = QPushButton("Detach Native Bridge", card)
+        self.detach_bridge_btn.setObjectName("ActionDanger")
+
+        for btn in (self.attach_bridge_btn, self.detach_bridge_btn):
+            apply_no_focus(btn)
+            action_row.addWidget(btn)
+        action_row.addStretch(1)
+
+        self.attach_bridge_btn.clicked.connect(self.attach_bridge_requested.emit)
+        self.detach_bridge_btn.clicked.connect(self.detach_bridge_requested.emit)
+        body.addLayout(action_row)
+        return card
+
     def _build_installer_card(self, parent: QWidget) -> QFrame:
         card, body = make_section_card("Bridge Plugin Installer", parent)
 
@@ -249,6 +309,28 @@ class SettingsTabPage(QWidget):
         if chosen:
             self.edit_game_dir.setText(chosen)
 
+    def _on_browse_loader_dir(self) -> None:
+        chosen = QFileDialog.getExistingDirectory(
+            self,
+            "Select RhinesseLoader Directory",
+            self.edit_loader_dir.text().strip() or "",
+        )
+        if chosen:
+            self.edit_loader_dir.setText(chosen)
+
+    def refresh_native_status(self) -> None:
+        """Inspect availability of RhinesseLoader DLLs, LimbudNative.dll, and Python package."""
+        status = inspect_native_loader_status(self.edit_loader_dir.text().strip())
+        inj = "Found" if status.injector_dll is not None else "Missing"
+        core = "Found" if status.core_dll is not None else "Missing"
+        plug = "Found" if status.plugin_dll is not None else "Missing"
+        py_pkg = "Found" if status.python_package_available else "Missing"
+        state = "Ready" if status.ready else f"Missing: {', '.join(status.missing)}"
+        self.native_status_label.setText(
+            f"Status: {state} | Injector: {inj} | Core: {core} | "
+            f"LimbudNative: {plug} | rhinesse_loader: {py_pkg}"
+        )
+
     def refresh_installer_status(self) -> None:
         """Inspect selected game directory for BepInEx 6, LimbudBridge, and LimbusTimeProbe."""
         raw_dir = self.edit_game_dir.text().strip()
@@ -305,6 +387,11 @@ class SettingsTabPage(QWidget):
         self.edit_pause_hotkey.setText(bridge.pause_hotkey or "F8")
         self.edit_stop_hotkey.setText(bridge.stop_hotkey or "F9")
         self.edit_game_dir.setText(bridge.game_dir or "")
+        mode_idx = self.combo_delivery_mode.findData(bridge.delivery_mode)
+        self.combo_delivery_mode.setCurrentIndex(mode_idx if mode_idx >= 0 else 0)
+        self.chk_auto_attach.setChecked(bool(bridge.auto_attach))
+        self.edit_loader_dir.setText(bridge.loader_dir or "")
+        self.refresh_native_status()
         self.refresh_installer_status()
 
     def apply_to_config(self, cfg: AppConfig) -> None:
@@ -319,3 +406,6 @@ class SettingsTabPage(QWidget):
         bridge.pause_hotkey = pause_key or "F8"
         bridge.stop_hotkey = stop_key or "F9"
         bridge.game_dir = self.edit_game_dir.text().strip()
+        bridge.delivery_mode = str(self.combo_delivery_mode.currentData() or "manual_map")
+        bridge.auto_attach = bool(self.chk_auto_attach.isChecked())
+        bridge.loader_dir = self.edit_loader_dir.text().strip()
