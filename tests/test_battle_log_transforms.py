@@ -27,6 +27,7 @@ from limbud_assist.battle_log import (
     live_validation_config,
     make_damage_amplifier,
     make_defense_modifier,
+    make_victory_normalizer,
     parse_battle_log_envelope,
     parse_battle_log_set,
     parse_selector,
@@ -517,6 +518,96 @@ def _make_empty_log_dict() -> dict[str, Any]:
     }
 
 
+def _make_deliberate_loss_dict() -> dict[str, Any]:
+    """Deliberate loss: uid=1001 (hp=200) dies across T0 (120) + T1 (100) ending hp=0, mp=-20;
+    uid=1002 (hp=150) dies on T0 (160); enemy uid=2001 survives at hp > 0."""
+    return {
+        "v": 2,
+        "before": {
+            "t": 1,
+            "sid": 500701,
+            "egi": [],
+            "egs": [1, 0, 0, 0, 0, 0, 0],
+            "un": [
+                {
+                    "pid": 10101,
+                    "l": 45,
+                    "sl": 4,
+                    "pn": 1,
+                    "hp": 200,
+                    "mp": 0,
+                    "egs": [{"id": 20101, "l": 4}],
+                },
+                {
+                    "pid": 10203,
+                    "l": 45,
+                    "sl": 4,
+                    "pn": 2,
+                    "hp": 150,
+                    "mp": 0,
+                    "egs": [{"id": 20201, "l": 3}],
+                },
+            ],
+            "f": 101,
+        },
+        "logs": [
+            {
+                "w": 1,
+                "r": 1,
+                "ba": [
+                    {"uid": 1001, "id": 10101, "hp": 200, "mp": 0, "bf": []},
+                    {"uid": 1002, "id": 10203, "hp": 150, "mp": 0, "bf": []},
+                    {"uid": 2001, "id": 90011, "hp": 300, "mp": 0, "bf": []},
+                ],
+                "sk": [
+                    {
+                        "uid": 1001,
+                        "aid": 1,
+                        "sid": 1010101,
+                        "ty": 1,
+                        "ta": 2001,
+                        "i": 0,
+                        "aw": 0,
+                        "tc": 2,
+                    }
+                ],
+                "egs": [1, 0, 0, 0, 0, 0, 0],
+                "dam": [
+                    {"id1": 2001, "id2": 1001, "aid": 2, "val": 120, "dst": 0, "bfk": 0},
+                    {"id1": 2001, "id2": 1002, "aid": 3, "val": 160, "dst": 0, "bfk": 0},
+                    {"id1": 1001, "id2": 2001, "aid": 1, "val": 50, "dst": 0, "bfk": 0},
+                ],
+            },
+            {
+                "w": 1,
+                "r": 2,
+                "ba": [
+                    {"uid": 1001, "id": 10101, "hp": 80, "mp": -10, "bf": []},
+                    {"uid": 1002, "id": 10203, "hp": 0, "mp": -15, "bf": []},
+                    {"uid": 2001, "id": 90011, "hp": 250, "mp": 10, "bf": []},
+                ],
+                "sk": [],
+                "egs": [1, 0, 0, 0, 0, 0, 0],
+                "dam": [
+                    {"id1": 2001, "id2": 1001, "aid": 4, "val": 100, "dst": 0, "bfk": 0},
+                ],
+            },
+            {
+                "w": 1,
+                "r": 3,
+                "ba": [
+                    {"uid": 1001, "id": 10101, "hp": 0, "mp": -20, "bf": []},
+                    {"uid": 1002, "id": 10203, "hp": 0, "mp": -15, "bf": []},
+                    {"uid": 2001, "id": 90011, "hp": 250, "mp": 15, "bf": []},
+                ],
+                "sk": [],
+                "egs": [1, 0, 0, 0, 0, 0, 0],
+                "dam": [],
+            },
+        ],
+    }
+
+
 def _assert_strict_ints_everywhere(log_set: BattleLogSet) -> None:
     def _chk(val: Any) -> None:
         assert type(val) is int
@@ -793,11 +884,18 @@ def test_redistribute_rules_and_scopes() -> None:
 def test_registry_lookup_build_and_validation() -> None:
     assert "damage_amplifier" in TRANSFORM_REGISTRY
     assert "defense_modifier" in TRANSFORM_REGISTRY
+    assert "victory_normalizer" in TRANSFORM_REGISTRY
 
     spec = get_transform_spec("damage_amplifier")
     assert spec.preserved_invariants == CANONICAL_INVARIANTS
     with pytest.raises(TypeError):
         spec.default_params["factor"] = 2.0  # type: ignore[index]
+
+    vn_spec = get_transform_spec("victory_normalizer")
+    assert vn_spec.preserved_invariants == CANONICAL_INVARIANTS
+    assert vn_spec.default_params == {"min_ally_hp": 1, "player_damage_shift": 0}
+    with pytest.raises(TypeError):
+        vn_spec.default_params["min_ally_hp"] = 5  # type: ignore[index]
 
     with pytest.raises(KeyError):
         get_transform_spec("does_not_exist")
@@ -813,6 +911,18 @@ def test_registry_lookup_build_and_validation() -> None:
 
     with pytest.raises(ValueError):
         build_transform("defense_modifier", target_scope="boss_only")
+
+    for bad_min_hp in (0, -1, True, 1.5, "1"):
+        with pytest.raises(ValueError):
+            build_transform("victory_normalizer", min_ally_hp=bad_min_hp)
+        with pytest.raises(ValueError):
+            make_victory_normalizer(min_ally_hp=bad_min_hp)  # type: ignore[arg-type]
+
+    for bad_shift in (-1, True, 1.5, "0"):
+        with pytest.raises(ValueError):
+            build_transform("victory_normalizer", player_damage_shift=bad_shift)
+        with pytest.raises(ValueError):
+            make_victory_normalizer(player_damage_shift=bad_shift)  # type: ignore[arg-type]
 
     # Registering custom spec & duplicate guard
     custom = TransformSpec(
@@ -848,6 +958,7 @@ _NON_EMPTY_FIXTURES: list[tuple[str, dict[str, Any]]] = [
     ("multi_hit_same_turn", _make_multi_hit_same_turn_dict()),
     ("high_damage_near_cap", _make_high_damage_near_cap_dict()),
     ("single_turn", _make_single_turn_dict()),
+    ("deliberate_loss", _make_deliberate_loss_dict()),
 ]
 
 
@@ -871,6 +982,40 @@ def test_damage_amplifier_preserves_all_7_invariants(
             )
         ],
         name=f"amp_{fixture_name}",
+    )
+    result = chain.apply(log_set, envelope=env)
+    assert result.applied is True
+    assert result.failed_invariants == ()
+
+    report = validate_battle_log(result.log_set, envelope=env)
+    assert report.passed is True
+    assert all(r.status != "FAIL" for r in report.results)
+    _assert_strict_ints_everywhere(result.log_set)
+    _assert_identity_preserved(log_set, result.log_set, env, env)
+
+
+@pytest.mark.parametrize("fixture_name,raw_dict", _NON_EMPTY_FIXTURES)
+@pytest.mark.parametrize(
+    "min_ally_hp,player_damage_shift",
+    [(1, 0), (50, 10)],
+)
+def test_victory_normalizer_preserves_all_7_invariants(
+    fixture_name: str,
+    raw_dict: dict[str, Any],
+    min_ally_hp: int,
+    player_damage_shift: int,
+) -> None:
+    log_set = parse_battle_log_set(raw_dict)
+    env = _make_envelope(raw_dict)
+
+    chain = build_chain(
+        [
+            (
+                "victory_normalizer",
+                {"min_ally_hp": min_ally_hp, "player_damage_shift": player_damage_shift},
+            )
+        ],
+        name=f"vn_{fixture_name}",
     )
     result = chain.apply(log_set, envelope=env)
     assert result.applied is True
@@ -958,6 +1103,92 @@ def test_composed_chains_preserve_all_7_invariants(
     _assert_identity_preserved(log_set, result.log_set, env, env)
 
 
+@pytest.mark.parametrize("fixture_name,raw_dict", _NON_EMPTY_FIXTURES)
+@pytest.mark.parametrize(
+    "min_ally_hp,player_damage_shift",
+    [(1, 0), (50, 10)],
+)
+def test_victory_normalizer_preserves_all_7_invariants(
+    fixture_name: str,
+    raw_dict: dict[str, Any],
+    min_ally_hp: int,
+    player_damage_shift: int,
+) -> None:
+    log_set = parse_battle_log_set(raw_dict)
+    env = _make_envelope(raw_dict)
+
+    chain = build_chain(
+        [
+            (
+                "victory_normalizer",
+                {"min_ally_hp": min_ally_hp, "player_damage_shift": player_damage_shift},
+            )
+        ],
+        name=f"vn_{fixture_name}",
+    )
+    result = chain.apply(log_set, envelope=env)
+    assert result.applied is True
+    assert result.failed_invariants == ()
+
+    report = validate_battle_log(result.log_set, envelope=env)
+    assert report.passed is True
+    assert all(r.status != "FAIL" for r in report.results)
+    _assert_strict_ints_everywhere(result.log_set)
+    _assert_identity_preserved(log_set, result.log_set, env, env)
+
+    if fixture_name == "deliberate_loss":
+        from limbud_assist.battle_log.validator import _match_start_units
+
+        matched_players, _ = _match_start_units(result.log_set)
+        last_turn = result.log_set.logs[-1]
+        last_by_uid = {b.uid: b for b in last_turn.ba}
+        last_turn_dmg: dict[int, int] = {}
+        for dmg in last_turn.dam:
+            if dmg.val > 0:
+                last_turn_dmg[dmg.id2] = last_turn_dmg.get(dmg.id2, 0) + dmg.val
+        for uid, start_unit in matched_players.items():
+            expected_floor = min(start_unit.hp, min_ally_hp)
+            assert last_by_uid[uid].hp >= expected_floor
+            projected_hp = last_by_uid[uid].hp - last_turn_dmg.get(uid, 0)
+            assert projected_hp >= expected_floor
+
+
+def test_victory_normalizer_idempotence_and_fail_closed() -> None:
+    healthy_raw = _make_multi_wave_dict()
+    healthy_log = parse_battle_log_set(healthy_raw)
+    healthy_env = _make_envelope(healthy_raw)
+
+    noop_res = build_chain(["victory_normalizer"]).apply(
+        healthy_log, envelope=healthy_env
+    )
+    assert noop_res.applied is True
+    assert noop_res.log_set == healthy_log
+
+    # Chaining victory_normalizer with an invariant-breaking step fails closed
+    loss_raw = _make_deliberate_loss_dict()
+    loss_log = parse_battle_log_set(loss_raw)
+    loss_env = _make_envelope(loss_raw)
+
+    for breaker, expected_inv in (
+        (shift_field("DamageLog.val", 50000), "hp_mp_reconciliation"),
+        (shift_field("BattlerModelLog.hp", -500), "hp_mp_reconciliation"),
+    ):
+        breaking_chain = TransformChain(
+            [
+                TransformStep(
+                    name="victory_normalizer",
+                    transform=make_victory_normalizer(),
+                ),
+                TransformStep(name="break_invariant", transform=breaker),
+            ],
+            name="VictoryNormalizerThenBreak",
+        )
+        res = breaking_chain.apply(loss_log, envelope=loss_env)
+        assert res.applied is False
+        assert res.log_set is loss_log
+        assert expected_inv in res.failed_invariants
+
+
 def test_specific_edge_behaviors_proportional_overkill_and_cap() -> None:
     # 1. Early-death MP freeze verified directly on overkill_early_death
     early_raw = _make_overkill_early_death_dict()
@@ -1006,12 +1237,18 @@ def test_empty_log_pure_and_fail_closed() -> None:
 
     assert make_damage_amplifier(factor=1.5)(empty_log) == empty_log
     assert make_defense_modifier(hp_delta=20, mp_delta=5)(empty_log) == empty_log
+    assert make_victory_normalizer()(empty_log) == empty_log
     assert reconcile_end_state(empty_log) == empty_log
 
     res = build_chain(["damage_amplifier"]).apply(empty_log, envelope=empty_env)
     assert res.applied is False
     assert res.log_set is empty_log
     assert "sequential_round_wave_counters" in res.failed_invariants
+
+    vn_res = build_chain(["victory_normalizer"]).apply(empty_log, envelope=empty_env)
+    assert vn_res.applied is False
+    assert vn_res.log_set is empty_log
+    assert "sequential_round_wave_counters" in vn_res.failed_invariants
 
 
 # ---------------------------------------------------------------------------

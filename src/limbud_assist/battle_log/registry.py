@@ -29,6 +29,7 @@ from limbud_assist.battle_log.transforms import (
     reconcile_end_state,
     redistribute,
     scale_field,
+    shift_field,
 )
 from limbud_assist.battle_log.validator import ValidationConfig, _match_start_units
 from limbud_assist.logging_setup import AssistLogger
@@ -328,6 +329,79 @@ def make_defense_modifier(
     return _transform
 
 
+def make_victory_normalizer(
+    *,
+    min_ally_hp: int = 1,
+    player_damage_shift: int = 0,
+    config: ValidationConfig | None = None,
+) -> Transform:
+    """Create a transform down-shifting incoming ally damage so deployed allies survive."""
+    checked_min_ally_hp = _require_strict_int(min_ally_hp, label="min_ally_hp")
+    if checked_min_ally_hp < 1:
+        raise ValueError(
+            f"victory_normalizer min_ally_hp must be >= 1, got {checked_min_ally_hp!r}"
+        )
+    checked_player_damage_shift = _require_strict_int(
+        player_damage_shift, label="player_damage_shift"
+    )
+    if checked_player_damage_shift < 0:
+        raise ValueError(
+            f"victory_normalizer player_damage_shift must be >= 0, got {checked_player_damage_shift!r}"
+        )
+
+    cfg = config or ValidationConfig()
+
+    def _transform(log_set: BattleLogSet) -> BattleLogSet:
+        if not log_set.logs:
+            return log_set
+
+        matched_players, _ = _match_start_units(log_set)
+        player_uids = frozenset(matched_players.keys())
+        hp_by_uid = {uid: u.hp for uid, u in matched_players.items()}
+        floor_by_uid = {
+            uid: min(u.hp, checked_min_ally_hp) for uid, u in matched_players.items()
+        }
+
+        lo_dmg = max(0, cfg.min_damage_value)
+        hi_dmg = max(lo_dmg, cfg.max_single_hit_damage)
+
+        current = log_set
+        if checked_player_damage_shift > 0 and player_uids:
+            current = shift_field(
+                "DamageLog.val",
+                -checked_player_damage_shift,
+                predicate=lambda ctx: ctx.item.id2 in player_uids and ctx.item.val > 0,
+            )(current)
+        current = clamp_field("DamageLog.val", lo_dmg, hi_dmg)(current)
+
+        for t_idx in range(len(current.logs)):
+            for d_idx in range(len(current.logs[t_idx].dam)):
+                dmg = current.logs[t_idx].dam[d_idx]
+                if dmg.val <= 0 or dmg.id2 not in player_uids:
+                    continue
+                uid = dmg.id2
+                cur_hp = hp_by_uid[uid]
+                allowed = max(0, cur_hp - floor_by_uid[uid])
+                if dmg.val > allowed:
+                    current = shift_field(
+                        "DamageLog.val",
+                        -(dmg.val - allowed),
+                        predicate=lambda ctx, _t=t_idx, _d=d_idx: (
+                            ctx.turn_index == _t and ctx.item_index == _d
+                        ),
+                    )(current)
+                    hp_by_uid[uid] = cur_hp - allowed
+                else:
+                    hp_by_uid[uid] = cur_hp - dmg.val
+
+        current = clamp_field("BattlerModelLog.hp", 0, None)(current)
+        current = clamp_field("BattlerModelLog.mp", cfg.min_mp, cfg.max_mp)(current)
+
+        return reconcile_end_state(current, config=cfg)
+
+    return _transform
+
+
 TRANSFORM_REGISTRY: dict[str, TransformSpec] = {
     "damage_amplifier": TransformSpec(
         name="damage_amplifier",
@@ -348,6 +422,16 @@ TRANSFORM_REGISTRY: dict[str, TransformSpec] = {
             {"hp_delta": 0, "mp_delta": 0, "target_scope": "players_only"}
         ),
         factory=make_defense_modifier,
+    ),
+    "victory_normalizer": TransformSpec(
+        name="victory_normalizer",
+        description="Down-shift incoming ally damage and reconcile HP/MP into plausibility bounds so deployed allies survive.",
+        target_fields=("DamageLog.val", "BattlerModelLog.hp", "BattlerModelLog.mp"),
+        preserved_invariants=CANONICAL_INVARIANTS,
+        default_params=MappingProxyType(
+            {"min_ally_hp": 1, "player_damage_shift": 0}
+        ),
+        factory=make_victory_normalizer,
     ),
 }
 

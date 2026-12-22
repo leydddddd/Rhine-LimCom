@@ -578,8 +578,9 @@ def test_battle_log_default_monitor_only_and_7_invariants_visible(main_window: M
     assert sp.spin_sanitize_max_timescale.value() == pytest.approx(2.0)
 
     assert set(sp.transform_checkboxes.keys()) == set(TRANSFORM_REGISTRY.keys())
+    default_enabled = set(BattleLogConfig().enabled_transforms)
     for name, chk in sp.transform_checkboxes.items():
-        assert chk.isChecked() is True
+        assert chk.isChecked() is (name in default_enabled)
         assert chk.isEnabled() is True
         assert chk.toolTip() == TRANSFORM_REGISTRY[name].description
 
@@ -670,7 +671,10 @@ def test_battle_log_config_edit_save_reload_reset_and_copy_isolation(
     assert sp.spin_defense_hp_delta.value() == 0
     assert sp.spin_defense_mp_delta.value() == 0
     assert sp.spin_sanitize_max_timescale.value() == pytest.approx(2.0)
-    assert all(chk.isChecked() for chk in sp.transform_checkboxes.values())
+    default_enabled = set(BattleLogConfig().enabled_transforms)
+    assert {
+        name for name, chk in sp.transform_checkboxes.items() if chk.isChecked()
+    } == default_enabled
 
 
 def test_battle_log_diagnostics_panel_rendering_and_degradation(

@@ -10,6 +10,7 @@ from limbud_assist.battle_log.registry import (
     get_transform_spec,
     make_damage_amplifier,
     make_defense_modifier,
+    make_victory_normalizer,
     register_transform,
 )
 from limbud_assist.battle_log.schema import (
@@ -91,6 +92,7 @@ __all__ = [
     "live_validation_config",
     "make_damage_amplifier",
     "make_defense_modifier",
+    "make_victory_normalizer",
     "parse_battle_log_envelope",
     "parse_battle_log_file",
     "parse_battle_log_set",
