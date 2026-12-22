@@ -34,6 +34,7 @@ public sealed class Plugin : BasePlugin
     private ConfigEntry<int>? _dispatchTimeoutMs;
     private ConfigEntry<float>? _minScale;
     private ConfigEntry<float>? _maxScale;
+    private ConfigEntry<bool>? _battleLogMonitorOnly;
 
     public override void Load()
     {
@@ -45,6 +46,7 @@ public sealed class Plugin : BasePlugin
         _dispatchTimeoutMs = Config.Bind("Http", "DispatchTimeoutMs", 2500, "Main-thread bridge dispatch timeout in milliseconds.");
         _minScale = Config.Bind("Speed", "MinScale", 0.1f, "Minimum allowed time scale multiplier (sanitized to [0.05, 50.0]).");
         _maxScale = Config.Bind("Speed", "MaxScale", 10.0f, "Maximum allowed time scale multiplier (sanitized to [0.05, 50.0] with MinScale < MaxScale).");
+        _battleLogMonitorOnly = Config.Bind("BattleLogDiagnostics", "MonitorOnly", true, "Enable read-only 7-invariant diagnostics on BattleLogger_V2.SendLog (zero mutation).");
 
         if (!_enabled.Value)
         {
@@ -80,6 +82,15 @@ public sealed class Plugin : BasePlugin
         _hostBehaviour = AddComponent<RuntimeHostBehaviour>();
 
         ChoiceEventInputPatch.Install(Log);
+
+        if (_battleLogMonitorOnly.Value)
+        {
+            BattleLogDiagnosticsPatch.Install(Log);
+        }
+        else
+        {
+            Log.LogInfo("BattleLogDiagnosticsPatch disabled via config (BattleLogDiagnostics.MonitorOnly = false).");
+        }
 
         _httpServer = new LocalHttpServer(
             port,
@@ -127,6 +138,15 @@ public sealed class Plugin : BasePlugin
         if (Interlocked.Exchange(ref _shutdownOnce, 1) != 0)
         {
             return;
+        }
+
+        try
+        {
+            BattleLogDiagnosticsPatch.Uninstall(_log);
+        }
+        catch (Exception ex)
+        {
+            _log?.LogWarning($"Error uninstalling BattleLogDiagnosticsPatch: {ex.Message}");
         }
 
         try
