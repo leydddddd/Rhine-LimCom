@@ -9,6 +9,9 @@ from typing import Any
 
 import yaml
 
+from limbud_assist.battle_log.registry import TRANSFORM_REGISTRY
+from limbud_assist.battle_log.validator import ValidationConfig
+
 VALID_EXECUTION_MODES = ("direct_bridge", "dry_run")
 VALID_DELIVERY_MODES = ("manual_map", "standard")
 VALID_CLASH_GUARDS = ("off", "pause_on_fatal", "defend_hopeless")
@@ -54,6 +57,10 @@ def _default_encounter_weights() -> dict[str, float]:
 
 def _default_reward_card_priority() -> list[str]:
     return ["EGO_GIFT", "COST_EGOGIFT", "COST", "STARLIGHT", "EGO_STOCK"]
+
+
+def _default_battle_log_transforms() -> list[str]:
+    return ["damage_amplifier", "defense_modifier"]
 
 
 @dataclass
@@ -152,6 +159,73 @@ class MirrorConfig:
     shop: ShopStrategyConfig = field(default_factory=ShopStrategyConfig)
 
 
+def _validate_finite_float(
+    value: Any,
+    name: str,
+    *,
+    min_value: float,
+    max_value: float | None = None,
+) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    parsed = float(value)
+    if not math.isfinite(parsed) or parsed < min_value or (max_value is not None and parsed > max_value):
+        upper = max_value if max_value is not None else "inf"
+        raise ValueError(f"{name} must be in [{min_value}, {upper}], got {value!r}")
+    return parsed
+
+
+def _validate_strict_int_range(value: Any, name: str, bound: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an int, got {value!r}")
+    if not (-bound <= value <= bound):
+        raise ValueError(f"{name}={value} outside [{-bound}, {bound}]")
+    return value
+
+
+@dataclass
+class BattleLogConfig:
+    """Configuration for battle-log transform sanitization."""
+
+    sanitize_enabled: bool = False
+    enabled_transforms: list[str] = field(default_factory=_default_battle_log_transforms)
+    damage_factor: float = 1.5
+    defense_hp_delta: int = 0
+    defense_mp_delta: int = 0
+    sanitize_max_timescale: float = 2.0
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.sanitize_enabled, bool):
+            raise ValueError(
+                f"sanitize_enabled must be a bool, got {self.sanitize_enabled!r}"
+            )
+
+        if not isinstance(self.enabled_transforms, list):
+            raise ValueError(
+                f"enabled_transforms must be a list of transform names, got {type(self.enabled_transforms).__name__}"
+            )
+        for item in self.enabled_transforms:
+            if not isinstance(item, str) or item not in TRANSFORM_REGISTRY:
+                raise ValueError(
+                    f"enabled_transforms contains unknown or invalid transform {item!r}"
+                )
+        self.enabled_transforms = list(self.enabled_transforms)
+
+        self.damage_factor = _validate_finite_float(
+            self.damage_factor, "damage_factor", min_value=1.0, max_value=2.0
+        )
+        vcfg = ValidationConfig()
+        _validate_strict_int_range(
+            self.defense_hp_delta, "defense_hp_delta", vcfg.max_single_hit_damage
+        )
+        _validate_strict_int_range(
+            self.defense_mp_delta, "defense_mp_delta", vcfg.max_mp_delta_per_round
+        )
+        self.sanitize_max_timescale = _validate_finite_float(
+            self.sanitize_max_timescale, "sanitize_max_timescale", min_value=0.0
+        )
+
+
 @dataclass
 class AppConfig:
     bridge: BridgeConfig = field(default_factory=BridgeConfig)
@@ -159,6 +233,7 @@ class AppConfig:
     auto_claim: AutoClaimConfig = field(default_factory=AutoClaimConfig)
     daily: DailyRoutineConfig = field(default_factory=DailyRoutineConfig)
     mirror: MirrorConfig = field(default_factory=MirrorConfig)
+    battle_log: BattleLogConfig = field(default_factory=BattleLogConfig)
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -400,6 +475,23 @@ def _sanitize_mirror(raw: dict[str, Any]) -> MirrorConfig:
     )
 
 
+_BATTLE_LOG_KEYS = (
+    "sanitize_enabled",
+    "enabled_transforms",
+    "damage_factor",
+    "defense_hp_delta",
+    "defense_mp_delta",
+    "sanitize_max_timescale",
+)
+
+
+def _parse_battle_log(raw: Any) -> BattleLogConfig:
+    if raw is None or not isinstance(raw, dict):
+        return BattleLogConfig()
+    kwargs = {key: raw[key] for key in _BATTLE_LOG_KEYS if key in raw}
+    return BattleLogConfig(**kwargs)
+
+
 def load_config(path: Path) -> AppConfig:
     """Load config from YAML, returning a strictly sanitized AppConfig."""
     target = Path(path)
@@ -418,6 +510,7 @@ def load_config(path: Path) -> AppConfig:
         auto_claim=_sanitize_auto_claim(_as_dict(data.get("auto_claim"))),
         daily=_sanitize_daily(_as_dict(data.get("daily"))),
         mirror=_sanitize_mirror(_as_dict(data.get("mirror"))),
+        battle_log=_parse_battle_log(data.get("battle_log")),
     )
 
 

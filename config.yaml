@@ -97,3 +97,13 @@ mirror:
     enable_fixed_recipes: true
     skill_replacement: true
     do_not_sell: true
+
+battle_log:
+  sanitize_enabled: false
+  enabled_transforms:
+    - damage_amplifier
+    - defense_modifier
+  damage_factor: 1.5
+  defense_hp_delta: 0
+  defense_mp_delta: 0
+  sanitize_max_timescale: 2.0
