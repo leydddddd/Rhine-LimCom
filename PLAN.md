@@ -138,3 +138,43 @@ PARKED until any §2.7d feature with "Visible in uploaded log? = YES" becomes pl
 design decision is made explicitly — which values may deviate, which invariants must hold — and registered
 here before implementation. Honest framing per TERMINOLOGY_MAP.md R2: *runtime state deviation with
 internally consistent telemetry*, not concealment.
+---
+
+## PRODUCT INTENT & STAGED PATH (2026-12-22)
+
+**User intent (author framing, registered per TERMINOLOGY_MAP.md R2/R4):** prove that the battle log can
+be mutated client-side and sanitized pre-serialization so the uploaded payload passes — or at least evades —
+the server-side validation checks; if that feasibility is proven, generalize into battle mutation features
+(damage amplifier, defense modification, etc.).
+
+**Feasibility basis (verified findings, OLD_HANDOFF §2.7c–§2.7e):**
+- Wire format is plain JSON (`[SerializeField]` structs, all plain `int`); envelope `ReqPacket_BattleLog`
+  has no hash/HMAC/signature — nothing cryptographically binds the values → client-side mutation is
+  architecturally feasible.
+- The server can only do semantic reconciliation (roster/stats vs account data, wave/round expectations,
+  HP/MP start±Δ = snapshot, damage-formula plausibility, ego-stock ledger, uuid/timestamp coherence) →
+  the sanitization target is the canonical 7-item invariant set (§2.7c).
+- Residual unknown: server-side reconciliation strictness (unobservable from the client binary) → the
+  upload itself is the feasibility experiment.
+
+**Stage A — mutation + sanitization feasibility proof (minimal):**
+1. Mutate two representative features in one pre-serialization hook on the managed `BattleLogSet`
+   (before `ToString`): **damage amplifier** (scale `DamageLog.val` by a config factor, e.g. ×1.5–×2) and
+   **defense modification** (raise `BattlerModelLog.hp/mp` deltas within plausibility boundaries).
+2. Sanitize: re-derive trajectories so all 7 invariants hold — end HP/MP = start ± ΣDamageLog; per-round
+   HP/MP monotonicity; uid roster stability; sequential round/wave counters; ego-stock consistency;
+   plausibility boundaries; UUID/packetId/ServerTime coherence. Keep real `uuid`, roster, `egs`, and
+   timestamps (§2.7e design guidance: identity fields stay pristine; values are remapped, not faked).
+3. Fail-closed: if the mutated log violates any invariant, forward the verified-clean native log instead.
+4. Experiment: run a few Mirror Dungeon battles with mutations enabled and observe server acceptance
+   (reward settlement, no error popups / integrity flags). Acceptance = feasibility proven; strictness is
+   mapped by repeated acceptance across battles/accounts.
+
+**Stage B — generic battle mutation features (after feasibility):**
+Each feature gets a §2.7d-style matrix row before implementation: mutated fields / invariants that must
+hold / server-side reconciliation exposure / risk class. Initial set: damage amplifier, defense
+modification. Candidates: MP-economy tuning, buff-duration scaling, ego-stock refill.
+
+**Stage 0 stepping stone:** the RE-SCOPE above (MONITOR-ONLY validation + SANITIZE-ONLY time-scale stub)
+remains the zero-mutation first deployment — it validates hook plumbing, name-based resolution, and
+invariant checking before any value mutation is introduced.
