@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 import sys
 import threading
@@ -34,6 +34,8 @@ from limbud_assist.bridge.installer import (
 from limbud_assist.bridge.native_bridge import (
     detach_native_bridge,
     ensure_native_bridge_attached,
+    get_battle_log_diagnostics,
+    set_battle_log_config,
 )
 from limbud_assist.config import AppConfig, load_config, save_config
 from limbud_assist.logging_setup import AssistLogger
@@ -411,6 +413,10 @@ class MainWindow(QMainWindow):
         self.settings_page.uninstall_bridge_requested.connect(self._on_uninstall_bridge)
         self.settings_page.attach_bridge_requested.connect(self._on_attach_bridge)
         self.settings_page.detach_bridge_requested.connect(self._on_detach_bridge)
+        self.settings_page.push_battle_log_config_requested.connect(self._on_push_battle_log_config)
+        self.settings_page.refresh_battle_log_diagnostics_requested.connect(
+            self._on_refresh_battle_log_diagnostics
+        )
 
     def select_nav_tab(self, index: int) -> None:
         """Switch center stacked page, nav button highlight, and context-aware Start CTA."""
@@ -447,6 +453,10 @@ class MainWindow(QMainWindow):
         snapshot.mirror.reward_card_priority = list(self._cfg.mirror.reward_card_priority)
         snapshot.mirror.observe_gift_ids = list(self._cfg.mirror.observe_gift_ids)
         snapshot.mirror.encounter_weights = dict(self._cfg.mirror.encounter_weights)
+        snapshot.battle_log = replace(
+            self._cfg.battle_log,
+            enabled_transforms=list(self._cfg.battle_log.enabled_transforms),
+        )
 
         self.main_page.apply_to_config(snapshot)
         self.mirror_page.apply_to_config(snapshot)
@@ -618,6 +628,7 @@ class MainWindow(QMainWindow):
             bridge_url=f"http://127.0.0.1:{cfg.bridge.port}",
             delivery_mode=cfg.bridge.delivery_mode,
             loader_dir=cfg.bridge.loader_dir,
+            battle_log_config=cfg.battle_log,
         )
         if res.ok:
             self._logger.info("NativeBridge", res.message)
@@ -635,6 +646,31 @@ class MainWindow(QMainWindow):
             self._logger.error("NativeBridge", res.message)
         self.settings_page.refresh_native_status()
         self._on_check_health()
+
+    def _on_push_battle_log_config(self) -> None:
+        cfg = self.to_config()
+        res = set_battle_log_config(
+            cfg.battle_log,
+            bridge_url=f"http://127.0.0.1:{cfg.bridge.port}",
+            timeout_sec=cfg.bridge.dispatch_timeout_sec,
+        )
+        self.settings_page.update_battle_log_push_status(res)
+        if res.ok:
+            self._logger.info("BattleLog", res.message)
+        else:
+            self._logger.error("BattleLog", res.message)
+
+    def _on_refresh_battle_log_diagnostics(self) -> None:
+        cfg = self.to_config()
+        res = get_battle_log_diagnostics(
+            bridge_url=f"http://127.0.0.1:{cfg.bridge.port}",
+            timeout_sec=cfg.bridge.dispatch_timeout_sec,
+        )
+        self.settings_page.update_battle_log_diagnostics(res)
+        if res.ok:
+            self._logger.info("BattleLog", res.message)
+        else:
+            self._logger.error("BattleLog", res.message)
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
         if self._worker is not None and self._worker.isRunning():

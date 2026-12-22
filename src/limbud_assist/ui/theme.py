@@ -88,6 +88,11 @@ QLabel#HeaderStatusBadge[status="ok"] {{
     border-color: {GOLD};
     color: {GOLD};
 }}
+QLabel#HeaderStatusBadge[status="warn"] {{
+    background-color: rgba(242, 183, 5, 36);
+    border-color: {GOLD_HOVER};
+    color: {GOLD_HOVER};
+}}
 QLabel#HeaderStatusBadge[status="error"] {{
     background-color: rgba(200, 29, 37, 46);
     border-color: {CRIMSON};
@@ -555,6 +560,29 @@ QPushButton#CollapsibleToggleBtn:checked {{
     background-color: rgba(242, 183, 5, 30);
     border-color: rgba(242, 183, 5, 140);
     color: {GOLD};
+}}
+QSlider::groove:horizontal {{
+    background-color: {INPUT_WELL};
+    border: 1px solid rgba(242, 183, 5, 64);
+    height: 6px;
+    border-radius: 3px;
+}}
+QSlider::sub-page:horizontal {{
+    background-color: rgba(242, 183, 5, 160);
+    border: 1px solid {GOLD};
+    height: 6px;
+    border-radius: 3px;
+}}
+QSlider::handle:horizontal {{
+    background-color: {GOLD};
+    border: 1px solid {GOLD_DARK_TEXT};
+    width: 12px;
+    margin: -4px 0;
+    border-radius: 6px;
+}}
+QSlider::handle:horizontal:hover {{
+    background-color: {GOLD_HOVER};
+    border-color: {GOLD};
 }}
 """
 

@@ -9,18 +9,30 @@ from unittest.mock import MagicMock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QPointF, Qt
-from PySide6.QtGui import QEnterEvent
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtGui import QEnterEvent, QWheelEvent
 from PySide6.QtWidgets import QApplication, QLabel
 import pytest
 
 from limbud_assist import cli
-from limbud_assist.config import AppConfig, TeamProfile
+from limbud_assist.battle_log.registry import TRANSFORM_REGISTRY
+from limbud_assist.battle_log.transforms import CANONICAL_INVARIANTS
+from limbud_assist.bridge.native_bridge import (
+    BattleLogConfigPushResult,
+    BattleLogDiagnosticsResult,
+)
+from limbud_assist.config import AppConfig, BattleLogConfig, TeamProfile, load_config, save_config
 from limbud_assist.masterdb.loader import MasterDB, ThemePackMeta
 from limbud_assist.ui.app import NAV_TABS, MainWindow, load_app_qss
 from limbud_assist.ui.pages_mirror import MD_HELP_TEXTS, PATH_PRESETS
 from limbud_assist.ui.theme import apply_app_theme, build_app_qss
-from limbud_assist.ui.widgets import CollapsibleSection, HelpBadge, make_help_badge, wrap_with_help
+from limbud_assist.ui.widgets import (
+    CollapsibleSection,
+    HelpBadge,
+    NoWheelSlider,
+    make_help_badge,
+    wrap_with_help,
+)
 
 
 @pytest.fixture(scope="module")
@@ -526,4 +538,376 @@ def test_settings_native_loader_signals_wired(main_window: MainWindow) -> None:
         main_window.settings_page.detach_bridge_btn.click()
     mock_detach.assert_called_once()
     mock_health.assert_called_once()
+
+
+def test_qss_includes_warn_badge_and_slider_and_no_wheel_slider(qapp: QApplication) -> None:
+    qss = build_app_qss("check.svg", "down.svg", "up.svg")
+    assert 'QLabel#HeaderStatusBadge[status="warn"]' in qss
+    assert "QSlider::groove:horizontal" in qss
+    assert "QSlider::sub-page:horizontal" in qss
+    assert "QSlider::handle:horizontal" in qss
+    assert "#06b6d4" not in qss.lower()
+
+    slider = NoWheelSlider(Qt.Orientation.Horizontal)
+    slider.setRange(100, 200)
+    slider.setValue(150)
+    wheel_ev = QWheelEvent(
+        QPointF(10, 5),
+        QPointF(10, 5),
+        QPoint(0, 120),
+        QPoint(0, 120),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    slider.wheelEvent(wheel_ev)
+    assert wheel_ev.isAccepted() is False
+    assert slider.value() == 150
+
+
+def test_battle_log_default_monitor_only_and_7_invariants_visible(main_window: MainWindow) -> None:
+    sp = main_window.settings_page
+    assert sp.chk_sanitize_enabled.isChecked() is False
+    assert sp.battle_log_mode_badge.text() == "MODE: MONITOR-ONLY"
+    assert sp.battle_log_mode_badge.property("status") == "idle"
+    assert sp.slider_damage_factor.value() == 150
+    assert sp.damage_factor_value_label.text() == "1.50x"
+    assert sp.spin_defense_hp_delta.value() == 0
+    assert sp.spin_defense_mp_delta.value() == 0
+    assert sp.spin_sanitize_max_timescale.value() == pytest.approx(2.0)
+
+    assert set(sp.transform_checkboxes.keys()) == set(TRANSFORM_REGISTRY.keys())
+    for name, chk in sp.transform_checkboxes.items():
+        assert chk.isChecked() is True
+        assert chk.isEnabled() is True
+        assert chk.toolTip() == TRANSFORM_REGISTRY[name].description
+
+    assert sp.diag_status_badge.text() == "DIAG: NO DATA"
+    assert list(sp.diag_invariant_rows.keys()) == list(CANONICAL_INVARIANTS)
+    label_texts = {lbl.text() for lbl in sp.findChildren(QLabel)}
+    for inv_name in CANONICAL_INVARIANTS:
+        assert inv_name in label_texts
+    assert sp.diag_fail_closed_banner.isHidden() is True
+
+
+def test_battle_log_config_edit_save_reload_reset_and_copy_isolation(
+    main_window: MainWindow,
+    tmp_path: Path,
+) -> None:
+    sp = main_window.settings_page
+    cfg_path = tmp_path / "config.yaml"
+    main_window.config_path = cfg_path
+
+    # Live slider label updates
+    sp.slider_damage_factor.setValue(100)
+    assert sp.damage_factor_value_label.text() == "1.00x"
+    sp.slider_damage_factor.setValue(200)
+    assert sp.damage_factor_value_label.text() == "2.00x"
+    sp.slider_damage_factor.setValue(175)
+    assert sp.damage_factor_value_label.text() == "1.75x"
+
+    # Mutate all 6 BattleLogConfig fields in UI
+    sp.chk_sanitize_enabled.setChecked(True)
+    assert sp.battle_log_mode_badge.text() == "MODE: SANITIZE ENABLED"
+    assert sp.battle_log_mode_badge.property("status") == "warn"
+    sp.transform_checkboxes["damage_amplifier"].setChecked(True)
+    sp.transform_checkboxes["defense_modifier"].setChecked(False)
+    sp.spin_defense_hp_delta.setValue(-500)
+    sp.spin_defense_mp_delta.setValue(15)
+    sp.spin_sanitize_max_timescale.setValue(3.5)
+
+    prev_cfg = main_window._cfg
+    snapshot = main_window.to_config()
+    assert snapshot.battle_log == BattleLogConfig(
+        sanitize_enabled=True,
+        enabled_transforms=["damage_amplifier"],
+        damage_factor=1.75,
+        defense_hp_delta=-500,
+        defense_mp_delta=15,
+        sanitize_max_timescale=3.5,
+    )
+
+    # List copy isolation on to_config(): previous _cfg and subsequent snapshots remain isolated
+    assert prev_cfg.battle_log.enabled_transforms == ["damage_amplifier", "defense_modifier"]
+    snapshot.battle_log.enabled_transforms.append("defense_modifier")
+    snapshot2 = main_window.to_config()
+    assert snapshot2.battle_log.enabled_transforms == ["damage_amplifier"]
+    assert snapshot2.battle_log.enabled_transforms is not snapshot.battle_log.enabled_transforms
+
+    # Save to YAML -> reload from disk -> load into fresh widgets
+    save_config(main_window.to_config(), cfg_path)
+    reloaded = load_config(cfg_path)
+    assert reloaded.battle_log == BattleLogConfig(
+        sanitize_enabled=True,
+        enabled_transforms=["damage_amplifier"],
+        damage_factor=1.75,
+        defense_hp_delta=-500,
+        defense_mp_delta=15,
+        sanitize_max_timescale=3.5,
+    )
+
+    sp.chk_sanitize_enabled.setChecked(False)
+    sp.slider_damage_factor.setValue(100)
+    sp.load_from_config(reloaded)
+    assert sp.chk_sanitize_enabled.isChecked() is True
+    assert sp.battle_log_mode_badge.text() == "MODE: SANITIZE ENABLED"
+    assert sp.slider_damage_factor.value() == 175
+    assert sp.damage_factor_value_label.text() == "1.75x"
+    assert sp.spin_defense_hp_delta.value() == -500
+    assert sp.spin_defense_mp_delta.value() == 15
+    assert sp.spin_sanitize_max_timescale.value() == pytest.approx(3.5)
+    assert sp.transform_checkboxes["damage_amplifier"].isChecked() is True
+    assert sp.transform_checkboxes["defense_modifier"].isChecked() is False
+
+    # Reset Defaults returns to zero-mutation monitor-only
+    sp.reset_defaults_btn.click()
+    assert sp.chk_sanitize_enabled.isChecked() is False
+    assert sp.battle_log_mode_badge.text() == "MODE: MONITOR-ONLY"
+    assert sp.battle_log_mode_badge.property("status") == "idle"
+    assert sp.slider_damage_factor.value() == 150
+    assert sp.damage_factor_value_label.text() == "1.50x"
+    assert sp.spin_defense_hp_delta.value() == 0
+    assert sp.spin_defense_mp_delta.value() == 0
+    assert sp.spin_sanitize_max_timescale.value() == pytest.approx(2.0)
+    assert all(chk.isChecked() for chk in sp.transform_checkboxes.values())
+
+
+def test_battle_log_diagnostics_panel_rendering_and_degradation(
+    main_window: MainWindow,
+    qapp: QApplication,
+) -> None:
+    sp = main_window.settings_page
+    main_window.select_nav_tab(6)
+    main_window.show()
+    qapp.processEvents()
+
+    rec_pass = {
+        "battleNumber": 1,
+        "timestamp": "2026-12-22T07:00:00Z",
+        "status": "PASS",
+        "appliedTransforms": ["damage_amplifier"],
+        "failClosed": False,
+        "failClosedReason": "",
+        "invariants": [
+            {"id": idx, "name": inv_name, "status": "PASS", "details": [f"{inv_name} ok"]}
+            for idx, inv_name in enumerate(CANONICAL_INVARIANTS, start=1)
+        ],
+    }
+    rec_fail_closed = {
+        "battleNumber": 2,
+        "timestamp": "2026-12-22T07:05:00Z",
+        "status": "FAIL",
+        "appliedTransforms": [],
+        "failClosed": True,
+        "failClosedReason": "Invariant #1 failed after transform",
+        "invariants": [
+            {"id": 1, "name": "hp_mp_reconciliation", "status": "FAIL", "details": ["HP mismatch on uid=1"]},
+            {"id": 2, "status": "WARN", "details": "MP step near bound"},
+            {"id": 3, "name": "uid_roster_stability", "status": "PASS", "details": []},
+        ],
+    }
+
+    res_multi = BattleLogDiagnosticsResult(
+        ok=True,
+        status="ok",
+        diagnostics={
+            "battlesObserved": 2,
+            "passCount": 1,
+            "warnCount": 1,
+            "failCount": 1,
+            "failClosedCount": 1,
+            "driftDetected": False,
+            "mutationActive": True,
+        },
+        config={"sanitize_enabled": True},
+        records=[rec_pass, rec_fail_closed],
+        message="Battle log diagnostics fetched.",
+    )
+    sp.update_battle_log_diagnostics(res_multi)
+    qapp.processEvents()
+
+    assert sp.diag_status_badge.text() == "DIAG: SANITIZING"
+    assert sp.diag_status_badge.property("status") == "warn"
+    assert sp.diag_counts_label.text() == "Observed: 2 | PASS: 1 | WARN: 1 | FAIL: 1 | Fail-Closed: 1"
+    assert sp.combo_diag_battle.count() == 2
+    assert sp.combo_diag_battle.currentIndex() == 1
+    assert "[FAIL-CLOSED]" in sp.combo_diag_battle.itemText(1)
+
+    # Selected record 2 (FAIL-CLOSED)
+    assert sp.diag_applied_transforms_label.text() == "Applied Transforms: none"
+    assert sp.diag_fail_closed_label.text() == "Fail-Closed: YES"
+    assert sp.diag_fail_closed_banner.isVisible() is True
+    assert "Invariant #1 failed after transform" in sp.diag_fail_closed_banner.text()
+
+    b1, d1 = sp.diag_invariant_rows["hp_mp_reconciliation"]
+    assert b1.text() == "FAIL"
+    assert b1.property("status") == "error"
+    assert d1.text() == "HP mismatch on uid=1"
+
+    b2, d2 = sp.diag_invariant_rows["per_round_monotonicity"]
+    assert b2.text() == "WARN"
+    assert b2.property("status") == "warn"
+    assert d2.text() == "MP step near bound"
+
+    b3, d3 = sp.diag_invariant_rows["uid_roster_stability"]
+    assert b3.text() == "PASS"
+    assert b3.property("status") == "ok"
+    assert d3.text() == ""
+
+    # Switch back to record 1 via combo_diag_battle
+    sp.combo_diag_battle.setCurrentIndex(0)
+    qapp.processEvents()
+    assert sp.diag_applied_transforms_label.text() == "Applied Transforms: damage_amplifier"
+    assert sp.diag_fail_closed_label.text() == "Fail-Closed: No"
+    assert sp.diag_fail_closed_banner.isVisible() is False
+    for inv_name in CANONICAL_INVARIANTS:
+        badge, detail = sp.diag_invariant_rows[inv_name]
+        assert badge.text() == "PASS"
+        assert badge.property("status") == "ok"
+        assert detail.text() == f"{inv_name} ok"
+
+    # Drift badge priority
+    sp.update_battle_log_diagnostics(
+        BattleLogDiagnosticsResult(
+            ok=True,
+            status="ok",
+            diagnostics={"battlesObserved": 1, "driftDetected": True, "mutationActive": True},
+            config={},
+            records=[rec_pass],
+            message="ok",
+        )
+    )
+    assert sp.diag_status_badge.text() == "DIAG: DRIFT"
+    assert sp.diag_status_badge.property("status") == "error"
+
+    # Monitor-only with empty records
+    sp.update_battle_log_diagnostics(
+        BattleLogDiagnosticsResult(
+            ok=True,
+            status="ok",
+            diagnostics={"battlesObserved": 0, "driftDetected": False, "mutationActive": False},
+            config={},
+            records=[],
+            message="ok",
+        )
+    )
+    assert sp.diag_status_badge.text() == "DIAG: MONITOR-ONLY"
+    assert sp.diag_status_badge.property("status") == "idle"
+    assert sp.combo_diag_battle.count() == 0
+    assert sp.diag_message_label.text() == "No battle records captured yet."
+    assert sp.diag_fail_closed_banner.isVisible() is False
+
+    # Unsupported & unreachable degradation
+    sp.update_battle_log_diagnostics(
+        BattleLogDiagnosticsResult(
+            ok=False,
+            status="unsupported",
+            diagnostics=None,
+            config=None,
+            records=[],
+            message="Route unsupported (HTTP 404).",
+        )
+    )
+    assert sp.diag_status_badge.text() == "DIAG: UNSUPPORTED"
+    assert sp.diag_status_badge.property("status") == "idle"
+    assert sp.diag_message_label.text() == "Route unsupported (HTTP 404)."
+    assert sp.diag_fail_closed_label.text() == "Fail-Closed: --"
+
+    sp.update_battle_log_diagnostics(
+        BattleLogDiagnosticsResult(
+            ok=False,
+            status="unreachable",
+            diagnostics=None,
+            config=None,
+            records=[],
+            message="Bridge unreachable.",
+        )
+    )
+    assert sp.diag_status_badge.text() == "DIAG: UNREACHABLE"
+    assert sp.diag_status_badge.property("status") == "idle"
+    assert sp.diag_message_label.text() == "Bridge unreachable."
+
+
+def test_battle_log_ui_signals_and_attach_wiring(main_window: MainWindow) -> None:
+    from limbud_assist.bridge.native_bridge import NativeAttachResult
+
+    sp = main_window.settings_page
+    sp.chk_sanitize_enabled.setChecked(True)
+    sp.slider_damage_factor.setValue(165)
+
+    push_ok = BattleLogConfigPushResult(
+        ok=True,
+        status="ok",
+        config={"sanitize_enabled": True},
+        monitor_only=False,
+        mutation_active=True,
+        message="Battle log config pushed.",
+    )
+    with patch("limbud_assist.ui.app.set_battle_log_config", return_value=push_ok) as mock_push:
+        sp.push_battle_log_config_btn.click()
+    mock_push.assert_called_once()
+    pushed_cfg = mock_push.call_args.args[0]
+    assert isinstance(pushed_cfg, BattleLogConfig)
+    assert pushed_cfg.sanitize_enabled is True
+    assert pushed_cfg.damage_factor == pytest.approx(1.65)
+    assert "SANITIZING" in sp.battle_log_push_status_label.text()
+
+    diag_ok = BattleLogDiagnosticsResult(
+        ok=True,
+        status="ok",
+        diagnostics={
+            "battlesObserved": 1,
+            "passCount": 1,
+            "warnCount": 0,
+            "failCount": 0,
+            "monitorOnly": True,
+            "driftDetected": False,
+        },
+        config={"sanitize_enabled": True},
+        records=[
+            {
+                "battleNumber": 1,
+                "timestamp": "2026-12-22T07:10:00Z",
+                "status": "PASS",
+                "appliedTransforms": ["damage_amplifier"],
+                "invariants": [{"name": "hp_mp_reconciliation", "status": "PASS"}],
+                "failClosed": False,
+            }
+        ],
+        message="Fetched.",
+    )
+    with patch("limbud_assist.ui.app.get_battle_log_diagnostics", return_value=diag_ok) as mock_diag:
+        sp.refresh_diagnostics_btn.click()
+    mock_diag.assert_called_once()
+    assert sp.diag_status_badge.text() == "DIAG: SANITIZING"
+    assert sp.diag_status_badge.property("status") == "warn"
+
+    diag_monitor = BattleLogDiagnosticsResult(
+        ok=True,
+        status="ok",
+        diagnostics={
+            "battlesObserved": 1,
+            "passCount": 1,
+            "warnCount": 0,
+            "failCount": 0,
+            "monitorOnly": True,
+            "driftDetected": False,
+        },
+        config={"sanitize_enabled": False},
+        records=diag_ok.records,
+        message="Fetched.",
+    )
+    with patch("limbud_assist.ui.app.get_battle_log_diagnostics", return_value=diag_monitor):
+        sp.refresh_diagnostics_btn.click()
+    assert sp.diag_status_badge.text() == "DIAG: MONITOR-ONLY"
+    assert sp.diag_status_badge.property("status") == "ok"
+
+    attach_res = NativeAttachResult(ok=True, port=8767, pid=111, already_attached=False, message="Attached")
+    with patch("limbud_assist.ui.app.ensure_native_bridge_attached", return_value=attach_res) as mock_attach, \
+         patch.object(main_window, "_on_check_health"):
+        sp.attach_bridge_btn.click()
+    mock_attach.assert_called_once()
+    assert isinstance(mock_attach.call_args.kwargs["battle_log_config"], BattleLogConfig)
+    assert mock_attach.call_args.kwargs["battle_log_config"].damage_factor == pytest.approx(1.65)
 

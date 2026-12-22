@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QSlider,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -115,6 +116,13 @@ class NoWheelComboBox(QComboBox):
         if self.view().isVisible():
             super().wheelEvent(event)
             return
+        event.ignore()
+
+
+class NoWheelSlider(QSlider):
+    """QSlider that ignores mouse wheel events so scrolling parent containers won't alter values."""
+
+    def wheelEvent(self, event) -> None:  # noqa: N802 - Qt override
         event.ignore()
 
 
