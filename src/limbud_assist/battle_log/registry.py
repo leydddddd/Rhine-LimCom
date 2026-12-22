@@ -402,6 +402,192 @@ def make_victory_normalizer(
     return _transform
 
 
+def make_mp_economy_tuning(
+    *,
+    factor: float = 1.0,
+    include_start_mp: bool = True,
+    config: ValidationConfig | None = None,
+) -> Transform:
+    """Create a transform scaling battler MP within bounds with per-round cap and dead-unit freeze."""
+    checked_factor = _require_finite_number(factor, label="factor")
+    if not (0.0 <= float(checked_factor) <= 4.0):
+        raise ValueError(
+            f"mp_economy_tuning factor must be in [0.0, 4.0], got {checked_factor!r}"
+        )
+    if not isinstance(include_start_mp, bool):
+        raise ValueError("include_start_mp must be a bool")
+
+    cfg = config or ValidationConfig()
+
+    def _transform(log_set: BattleLogSet) -> BattleLogSet:
+        if not log_set.logs:
+            return log_set
+
+        if include_start_mp:
+            current = scale_field("UnitStartData.mp", checked_factor, rounding="round")(
+                log_set
+            )
+            current = clamp_field("UnitStartData.mp", cfg.min_mp, cfg.max_mp)(current)
+            current = scale_field(
+                "BattlerModelLog.mp", checked_factor, rounding="round"
+            )(current)
+        else:
+            current = scale_field(
+                "BattlerModelLog.mp",
+                checked_factor,
+                rounding="round",
+                predicate=lambda ctx: ctx.turn_index is not None and ctx.turn_index >= 1,
+            )(log_set)
+
+        current = clamp_field("BattlerModelLog.mp", cfg.min_mp, cfg.max_mp)(current)
+
+        new_turns = list(current.logs)
+        turns_changed = False
+        for t_idx in range(1, len(new_turns)):
+            prev_turn = new_turns[t_idx - 1]
+            curr_turn = new_turns[t_idx]
+            prev_by_uid: dict[int, BattlerModelLog] = {
+                b.uid: b for b in prev_turn.ba
+            }
+            new_ba: list[BattlerModelLog] = []
+            changed = False
+            for b in curr_turn.ba:
+                prev_b = prev_by_uid.get(b.uid)
+                if prev_b is None:
+                    new_ba.append(b)
+                    continue
+                lo_mp = max(cfg.min_mp, prev_b.mp - cfg.max_mp_delta_per_round)
+                hi_mp = min(
+                    cfg.max_mp,
+                    prev_b.mp if prev_b.hp == 0 else prev_b.mp + cfg.max_mp_delta_per_round,
+                )
+                if lo_mp > hi_mp:
+                    lo_mp = hi_mp
+                new_mp = max(lo_mp, min(hi_mp, b.mp))
+                if new_mp != b.mp:
+                    changed = True
+                    new_ba.append(replace(b, mp=new_mp))
+                else:
+                    new_ba.append(b)
+
+            if changed:
+                turns_changed = True
+                new_turns[t_idx] = replace(curr_turn, ba=tuple(new_ba))
+
+        if turns_changed:
+            return replace(current, logs=tuple(new_turns))
+        return current
+
+    return _transform
+
+
+def make_buff_duration_scaling(
+    *,
+    factor: float = 1.0,
+    min_value: int = 0,
+    max_value: int = 99,
+) -> Transform:
+    """Create a transform scaling and clamping ``BuffLog.va`` values."""
+    checked_factor = _require_finite_number(factor, label="factor")
+    if not (0.0 <= float(checked_factor) <= 4.0):
+        raise ValueError(
+            f"buff_duration_scaling factor must be in [0.0, 4.0], got {checked_factor!r}"
+        )
+    checked_min = _require_strict_int(min_value, label="min_value")
+    checked_max = _require_strict_int(max_value, label="max_value")
+    if checked_min < 0 or checked_max < checked_min:
+        raise ValueError(
+            f"buff_duration_scaling requires 0 <= min_value <= max_value, "
+            f"got min_value={checked_min!r}, max_value={checked_max!r}"
+        )
+
+    scale_step = scale_field("BuffLog.va", checked_factor, rounding="round")
+    clamp_step = clamp_field("BuffLog.va", checked_min, checked_max)
+
+    def _transform(log_set: BattleLogSet) -> BattleLogSet:
+        return clamp_step(scale_step(log_set))
+
+    return _transform
+
+
+def make_ego_stock_refill(
+    *,
+    delta: int = 0,
+    include_before_egs: bool = False,
+    config: ValidationConfig | None = None,
+) -> Transform:
+    """Create a transform shifting EGO sin stock ``egs`` arrays within per-turn and empty-skill invariants."""
+    checked_delta = _require_strict_int(delta, label="delta")
+    if not isinstance(include_before_egs, bool):
+        raise ValueError("include_before_egs must be a bool")
+
+    cfg = config or ValidationConfig()
+
+    def _transform(log_set: BattleLogSet) -> BattleLogSet:
+        if checked_delta == 0:
+            return log_set
+
+        current = log_set
+        if include_before_egs:
+            current = shift_field("BeforeStartLog.egs", checked_delta)(current)
+            current = clamp_field("BeforeStartLog.egs", 0, cfg.max_ego_stock_value)(
+                current
+            )
+
+        for t_idx in range(len(current.logs)):
+            prev_egs = (
+                current.before.egs if t_idx == 0 else current.logs[t_idx - 1].egs
+            )
+            curr_turn = current.logs[t_idx]
+            if not curr_turn.egs or len(curr_turn.egs) != len(prev_egs):
+                continue
+
+            can_increase = bool(curr_turn.sk)
+            if checked_delta > 0 and not can_increase:
+                if sum(curr_turn.egs) > sum(prev_egs):
+                    continue
+                for s_idx in range(len(curr_turn.egs)):
+                    old_val = current.logs[t_idx].egs[s_idx]
+                    prev_val = prev_egs[s_idx]
+                    lo_val = max(0, prev_val - cfg.max_ego_stock_delta_per_turn)
+                    hi_val = min(cfg.max_ego_stock_value, prev_val)
+                    if lo_val > hi_val:
+                        lo_val = hi_val
+                    if old_val < lo_val:
+                        current = shift_field(
+                            "TurnLogSet.egs",
+                            lo_val - old_val,
+                            predicate=lambda ctx, _t=t_idx, _s=s_idx: (
+                                ctx.turn_index == _t and ctx.item_index == _s
+                            ),
+                        )(current)
+                continue
+
+            for s_idx in range(len(curr_turn.egs)):
+                old_val = current.logs[t_idx].egs[s_idx]
+                prev_val = prev_egs[s_idx]
+                lo_val = max(0, prev_val - cfg.max_ego_stock_delta_per_turn)
+                hi_val = min(
+                    cfg.max_ego_stock_value,
+                    prev_val + cfg.max_ego_stock_delta_per_turn,
+                )
+                if lo_val > hi_val:
+                    lo_val = hi_val
+                target = max(lo_val, min(hi_val, old_val + checked_delta))
+                if target != old_val:
+                    current = shift_field(
+                        "TurnLogSet.egs",
+                        target - old_val,
+                        predicate=lambda ctx, _t=t_idx, _s=s_idx: (
+                            ctx.turn_index == _t and ctx.item_index == _s
+                        ),
+                    )(current)
+
+        return current
+
+    return _transform
+
+
 TRANSFORM_REGISTRY: dict[str, TransformSpec] = {
     "damage_amplifier": TransformSpec(
         name="damage_amplifier",
@@ -432,6 +618,32 @@ TRANSFORM_REGISTRY: dict[str, TransformSpec] = {
             {"min_ally_hp": 1, "player_damage_shift": 0}
         ),
         factory=make_victory_normalizer,
+    ),
+    "mp_economy_tuning": TransformSpec(
+        name="mp_economy_tuning",
+        description="Scale battler MP (and optionally starting UnitStartData.mp) within [min_mp, max_mp] with per-round step caps and dead-unit MP freeze.",
+        target_fields=("UnitStartData.mp", "BattlerModelLog.mp"),
+        preserved_invariants=CANONICAL_INVARIANTS,
+        default_params=MappingProxyType({"factor": 1.0, "include_start_mp": True}),
+        factory=make_mp_economy_tuning,
+    ),
+    "buff_duration_scaling": TransformSpec(
+        name="buff_duration_scaling",
+        description="Scale and clamp BuffLog.va values (wire BuffLog exposes only {id, va} with no separate duration/turn field per B0 dump evidence il2cpp.cs:159174-159184).",
+        target_fields=("BuffLog.va",),
+        preserved_invariants=CANONICAL_INVARIANTS,
+        default_params=MappingProxyType(
+            {"factor": 1.0, "min_value": 0, "max_value": 99}
+        ),
+        factory=make_buff_duration_scaling,
+    ),
+    "ego_stock_refill": TransformSpec(
+        name="ego_stock_refill",
+        description="Shift and clamp EGO sin stock egs arrays (targets BeforeStartLog.egs and TurnLogSet.egs, not EgoGiftLog, per B0 dump evidence il2cpp.cs:327799-327813) within per-turn delta and empty-skill bounds.",
+        target_fields=("BeforeStartLog.egs", "TurnLogSet.egs"),
+        preserved_invariants=CANONICAL_INVARIANTS,
+        default_params=MappingProxyType({"delta": 0, "include_before_egs": False}),
+        factory=make_ego_stock_refill,
     ),
 }
 

@@ -25,8 +25,11 @@ from limbud_assist.battle_log import (
     clamp_field,
     get_transform_spec,
     live_validation_config,
+    make_buff_duration_scaling,
     make_damage_amplifier,
     make_defense_modifier,
+    make_ego_stock_refill,
+    make_mp_economy_tuning,
     make_victory_normalizer,
     parse_battle_log_envelope,
     parse_battle_log_set,
@@ -885,6 +888,9 @@ def test_registry_lookup_build_and_validation() -> None:
     assert "damage_amplifier" in TRANSFORM_REGISTRY
     assert "defense_modifier" in TRANSFORM_REGISTRY
     assert "victory_normalizer" in TRANSFORM_REGISTRY
+    assert "mp_economy_tuning" in TRANSFORM_REGISTRY
+    assert "buff_duration_scaling" in TRANSFORM_REGISTRY
+    assert "ego_stock_refill" in TRANSFORM_REGISTRY
 
     spec = get_transform_spec("damage_amplifier")
     assert spec.preserved_invariants == CANONICAL_INVARIANTS
@@ -896,6 +902,32 @@ def test_registry_lookup_build_and_validation() -> None:
     assert vn_spec.default_params == {"min_ally_hp": 1, "player_damage_shift": 0}
     with pytest.raises(TypeError):
         vn_spec.default_params["min_ally_hp"] = 5  # type: ignore[index]
+
+    mp_spec = get_transform_spec("mp_economy_tuning")
+    assert mp_spec.preserved_invariants == CANONICAL_INVARIANTS
+    assert mp_spec.target_fields == ("UnitStartData.mp", "BattlerModelLog.mp")
+    assert mp_spec.default_params == {"factor": 1.0, "include_start_mp": True}
+    with pytest.raises(TypeError):
+        mp_spec.default_params["factor"] = 2.0  # type: ignore[index]
+
+    buff_spec = get_transform_spec("buff_duration_scaling")
+    assert buff_spec.preserved_invariants == CANONICAL_INVARIANTS
+    assert buff_spec.target_fields == ("BuffLog.va",)
+    assert buff_spec.default_params == {"factor": 1.0, "min_value": 0, "max_value": 99}
+    with pytest.raises(TypeError):
+        buff_spec.default_params["factor"] = 2.0  # type: ignore[index]
+
+    ego_spec = get_transform_spec("ego_stock_refill")
+    assert ego_spec.preserved_invariants == CANONICAL_INVARIANTS
+    assert ego_spec.target_fields == ("BeforeStartLog.egs", "TurnLogSet.egs")
+    assert ego_spec.default_params == {"delta": 0, "include_before_egs": False}
+    with pytest.raises(TypeError):
+        ego_spec.default_params["delta"] = 2  # type: ignore[index]
+
+    # Duplicate registration guard for built-in entries
+    for builtin_spec in (mp_spec, buff_spec, ego_spec):
+        with pytest.raises(ValueError):
+            register_transform(builtin_spec)
 
     with pytest.raises(KeyError):
         get_transform_spec("does_not_exist")
@@ -923,6 +955,47 @@ def test_registry_lookup_build_and_validation() -> None:
             build_transform("victory_normalizer", player_damage_shift=bad_shift)
         with pytest.raises(ValueError):
             make_victory_normalizer(player_damage_shift=bad_shift)  # type: ignore[arg-type]
+
+    for bad_b2_factor in (-0.01, 4.01, True, False, float("nan"), float("inf"), float("-inf"), "1.5"):
+        with pytest.raises(ValueError):
+            build_transform("mp_economy_tuning", factor=bad_b2_factor)
+        with pytest.raises(ValueError):
+            make_mp_economy_tuning(factor=bad_b2_factor)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            build_transform("buff_duration_scaling", factor=bad_b2_factor)
+        with pytest.raises(ValueError):
+            make_buff_duration_scaling(factor=bad_b2_factor)  # type: ignore[arg-type]
+
+    for bad_bool in (1, 0, "true", None):
+        with pytest.raises(ValueError):
+            build_transform("mp_economy_tuning", include_start_mp=bad_bool)
+        with pytest.raises(ValueError):
+            make_mp_economy_tuning(include_start_mp=bad_bool)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            build_transform("ego_stock_refill", include_before_egs=bad_bool)
+        with pytest.raises(ValueError):
+            make_ego_stock_refill(include_before_egs=bad_bool)  # type: ignore[arg-type]
+
+    for bad_bound in (-1, True, False, 1.5, "1"):
+        with pytest.raises(ValueError):
+            build_transform("buff_duration_scaling", min_value=bad_bound)
+        with pytest.raises(ValueError):
+            make_buff_duration_scaling(min_value=bad_bound)  # type: ignore[arg-type]
+        with pytest.raises(ValueError):
+            build_transform("buff_duration_scaling", max_value=bad_bound)
+        with pytest.raises(ValueError):
+            make_buff_duration_scaling(max_value=bad_bound)  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError):
+        build_transform("buff_duration_scaling", min_value=5, max_value=3)
+    with pytest.raises(ValueError):
+        make_buff_duration_scaling(min_value=5, max_value=3)
+
+    for bad_delta in (True, False, 1.5, "2"):
+        with pytest.raises(ValueError):
+            build_transform("ego_stock_refill", delta=bad_delta)
+        with pytest.raises(ValueError):
+            make_ego_stock_refill(delta=bad_delta)  # type: ignore[arg-type]
 
     # Registering custom spec & duplicate guard
     custom = TransformSpec(
@@ -1238,17 +1311,225 @@ def test_empty_log_pure_and_fail_closed() -> None:
     assert make_damage_amplifier(factor=1.5)(empty_log) == empty_log
     assert make_defense_modifier(hp_delta=20, mp_delta=5)(empty_log) == empty_log
     assert make_victory_normalizer()(empty_log) == empty_log
+    assert make_mp_economy_tuning(factor=1.5)(empty_log) == empty_log
+    assert make_buff_duration_scaling(factor=1.5)(empty_log) == empty_log
+    assert make_ego_stock_refill(delta=2)(empty_log) == empty_log
     assert reconcile_end_state(empty_log) == empty_log
 
-    res = build_chain(["damage_amplifier"]).apply(empty_log, envelope=empty_env)
-    assert res.applied is False
-    assert res.log_set is empty_log
-    assert "sequential_round_wave_counters" in res.failed_invariants
+    for name in (
+        "damage_amplifier",
+        "victory_normalizer",
+        "mp_economy_tuning",
+        "buff_duration_scaling",
+        "ego_stock_refill",
+    ):
+        res = build_chain([name]).apply(empty_log, envelope=empty_env)
+        assert res.applied is False
+        assert res.log_set is empty_log
+        assert "sequential_round_wave_counters" in res.failed_invariants
 
-    vn_res = build_chain(["victory_normalizer"]).apply(empty_log, envelope=empty_env)
-    assert vn_res.applied is False
-    assert vn_res.log_set is empty_log
-    assert "sequential_round_wave_counters" in vn_res.failed_invariants
+
+@pytest.mark.parametrize("fixture_name,raw_dict", _NON_EMPTY_FIXTURES)
+@pytest.mark.parametrize(
+    "factor,include_start_mp",
+    [(1.0, True), (1.5, True), (1.5, False), (0.5, True), (2.0, True)],
+)
+def test_mp_economy_tuning_preserves_all_7_invariants(
+    fixture_name: str,
+    raw_dict: dict[str, Any],
+    factor: float,
+    include_start_mp: bool,
+) -> None:
+    from limbud_assist.battle_log.validator import _match_start_units
+
+    log_set = parse_battle_log_set(raw_dict)
+    env = _make_envelope(raw_dict)
+
+    chain = build_chain(
+        [
+            (
+                "mp_economy_tuning",
+                {"factor": factor, "include_start_mp": include_start_mp},
+            )
+        ],
+        name=f"mp_{fixture_name}",
+    )
+    result = chain.apply(log_set, envelope=env)
+    assert result.applied is True
+    assert result.failed_invariants == ()
+
+    report = validate_battle_log(result.log_set, envelope=env)
+    assert report.passed is True
+    assert all(r.status != "FAIL" for r in report.results)
+    _assert_strict_ints_everywhere(result.log_set)
+
+    for u in result.log_set.before.un:
+        assert -45 <= u.mp <= 45
+    for t in result.log_set.logs:
+        for b in t.ba:
+            assert -45 <= b.mp <= 45
+    for t_idx in range(1, len(result.log_set.logs)):
+        prev_by_uid = {b.uid: b for b in result.log_set.logs[t_idx - 1].ba}
+        for b in result.log_set.logs[t_idx].ba:
+            if b.uid in prev_by_uid and prev_by_uid[b.uid].hp == 0:
+                assert b.mp <= prev_by_uid[b.uid].mp
+
+    matched_players, _ = _match_start_units(result.log_set)
+    t0_by_uid = {b.uid: b for b in result.log_set.logs[0].ba}
+    for uid, start_unit in matched_players.items():
+        assert t0_by_uid[uid].mp == start_unit.mp
+
+    if factor == 1.0 and include_start_mp:
+        assert result.log_set == log_set
+
+
+@pytest.mark.parametrize("fixture_name,raw_dict", _NON_EMPTY_FIXTURES)
+@pytest.mark.parametrize(
+    "factor,min_value,max_value",
+    [(1.0, 0, 99), (1.5, 0, 99), (2.0, 0, 99), (1.5, 1, 3)],
+)
+def test_buff_duration_scaling_preserves_all_7_invariants(
+    fixture_name: str,
+    raw_dict: dict[str, Any],
+    factor: float,
+    min_value: int,
+    max_value: int,
+) -> None:
+    log_set = parse_battle_log_set(raw_dict)
+    env = _make_envelope(raw_dict)
+
+    chain = build_chain(
+        [
+            (
+                "buff_duration_scaling",
+                {"factor": factor, "min_value": min_value, "max_value": max_value},
+            )
+        ],
+        name=f"buff_{fixture_name}",
+    )
+    result = chain.apply(log_set, envelope=env)
+    assert result.applied is True
+    assert result.failed_invariants == ()
+
+    report = validate_battle_log(result.log_set, envelope=env)
+    assert report.passed is True
+    assert all(r.status != "FAIL" for r in report.results)
+    _assert_strict_ints_everywhere(result.log_set)
+
+    for t in result.log_set.logs:
+        for b in t.ba:
+            for bf in b.bf:
+                assert min_value <= bf.va <= max_value
+
+    if factor == 1.0 and min_value == 0 and max_value == 99:
+        assert result.log_set == log_set
+
+
+def test_buff_duration_scaling_half_to_even_and_clamping() -> None:
+    raw = _make_multi_wave_dict()
+    raw["logs"][1]["ba"][0]["bf"] = [
+        {"id": 1001, "va": 1},
+        {"id": 1002, "va": 2},
+        {"id": 1003, "va": 3},
+        {"id": 1004, "va": 0},
+    ]
+    log_set = parse_battle_log_set(raw)
+    env = _make_envelope(raw)
+
+    scaled = build_chain(
+        [("buff_duration_scaling", {"factor": 1.5})]
+    ).apply(log_set, envelope=env)
+    assert scaled.applied is True
+    assert [bf.va for bf in scaled.log_set.logs[1].ba[0].bf] == [2, 3, 4, 0]
+
+    clamped = build_chain(
+        [("buff_duration_scaling", {"factor": 1.5, "min_value": 1, "max_value": 3})]
+    ).apply(log_set, envelope=env)
+    assert clamped.applied is True
+    assert [bf.va for bf in clamped.log_set.logs[1].ba[0].bf] == [2, 3, 3, 1]
+
+
+@pytest.mark.parametrize("fixture_name,raw_dict", _NON_EMPTY_FIXTURES)
+@pytest.mark.parametrize(
+    "delta,include_before_egs",
+    [(0, False), (2, False), (50, False), (-5, False), (5, True)],
+)
+def test_ego_stock_refill_preserves_all_7_invariants(
+    fixture_name: str,
+    raw_dict: dict[str, Any],
+    delta: int,
+    include_before_egs: bool,
+) -> None:
+    log_set = parse_battle_log_set(raw_dict)
+    env = _make_envelope(raw_dict)
+
+    chain = build_chain(
+        [
+            (
+                "ego_stock_refill",
+                {"delta": delta, "include_before_egs": include_before_egs},
+            )
+        ],
+        name=f"egs_{fixture_name}",
+    )
+    result = chain.apply(log_set, envelope=env)
+    assert result.applied is True
+    assert result.failed_invariants == ()
+
+    report = validate_battle_log(result.log_set, envelope=env)
+    assert report.passed is True
+    assert all(r.status != "FAIL" for r in report.results)
+    _assert_strict_ints_everywhere(result.log_set)
+
+    if delta == 0 and not include_before_egs:
+        assert result.log_set == log_set
+
+    if fixture_name == "single_turn" and not include_before_egs:
+        if delta >= 0:
+            assert result.log_set.logs[0].egs == log_set.logs[0].egs
+        else:
+            assert sum(result.log_set.logs[0].egs) <= sum(log_set.logs[0].egs)
+
+    if fixture_name == "multi_wave_continuous" and delta == 50 and not include_before_egs:
+        assert result.log_set.logs[0].egs == (32, 31, 30, 31, 30, 32, 31)
+
+    if delta < 0:
+        for t in result.log_set.logs:
+            assert all(v >= 0 for v in t.egs)
+
+
+def test_b2_transforms_fail_closed_when_chained_with_breaker() -> None:
+    raw = _make_multi_wave_dict()
+    log_set = parse_battle_log_set(raw)
+    env = _make_envelope(raw)
+
+    cases: list[tuple[str, Any, str]] = [
+        (
+            "mp_economy_tuning",
+            shift_field("BattlerModelLog.mp", 100),
+            "per_round_monotonicity",
+        ),
+        (
+            "buff_duration_scaling",
+            shift_field("TurnLogSet.r", 2),
+            "sequential_round_wave_counters",
+        ),
+        (
+            "ego_stock_refill",
+            shift_field("TurnLogSet.egs", 5000),
+            "ego_stock_consistency",
+        ),
+    ]
+    for name, breaker, expected_inv in cases:
+        step = TransformStep(name=name, transform=build_transform(name))
+        chain = TransformChain(
+            [step, TransformStep(name="break_invariant", transform=breaker)],
+            name=f"{name}_ThenBreak",
+        )
+        res = chain.apply(log_set, envelope=env)
+        assert res.applied is False
+        assert res.log_set is log_set
+        assert expected_inv in res.failed_invariants
 
 
 # ---------------------------------------------------------------------------
