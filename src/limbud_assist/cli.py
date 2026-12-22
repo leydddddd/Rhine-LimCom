@@ -3,11 +3,22 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
+import glob
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Sequence
 
+from limbud_assist.battle_log import (
+    CANONICAL_INVARIANTS,
+    BattleLogParseError,
+    ValidationReport,
+    parse_battle_log_envelope,
+    parse_battle_log_set,
+    validate_battle_log,
+)
 from limbud_assist.bridge.client import BridgeError, DirectBridgeClient, DryRunBridgeClient
 from limbud_assist.config import AppConfig, load_config
 from limbud_assist.logging_setup import AssistLogger
@@ -50,6 +61,18 @@ def _build_parser() -> argparse.ArgumentParser:
         "--ui",
         action="store_true",
         help="Launch the PySide6 LimbudAssist desktop UI.",
+    )
+    parser.add_argument(
+        "--validate-log",
+        type=Path,
+        metavar="PATH",
+        help="Validate a BattleLogSet or ReqPacket_BattleLog JSON file offline.",
+    )
+    parser.add_argument(
+        "--validate-log-batch",
+        type=str,
+        metavar="DIR_OR_GLOB",
+        help="Batch-validate BattleLogSet/ReqPacket_BattleLog JSON files in a directory or glob offline.",
     )
     return parser
 
@@ -136,10 +159,137 @@ def _run_mode(mode: str, cfg: AppConfig, *, force_dry_run: bool) -> int:
         client.close()
 
 
+def _load_and_validate_log(file_path: Path) -> tuple[str, ValidationReport]:
+    """Read, auto-detect, parse, and validate a battle-log JSON file offline."""
+    text = file_path.read_text(encoding="utf-8-sig")
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise BattleLogParseError(f"{file_path}: malformed JSON ({exc})") from exc
+    if not isinstance(raw, Mapping):
+        raise BattleLogParseError(
+            f"{file_path}: expected JSON object, got {type(raw).__name__}"
+        )
+
+    is_envelope = "log" in raw or ("type" in raw and "uuid" in raw)
+    if is_envelope:
+        envelope, log_set = parse_battle_log_envelope(raw)
+        return "envelope", validate_battle_log(log_set, envelope=envelope)
+
+    log_set = parse_battle_log_set(raw)
+    return "standalone", validate_battle_log(log_set)
+
+
+def _format_invariant_line(invariant_id: int, name: str, status: str, details: Sequence[str]) -> str:
+    detail_suffix = f" — {'; '.join(details)}" if details else ""
+    return f"  [{status}] #{invariant_id} {name}{detail_suffix}"
+
+
+def _run_validate_log(file_path: Path) -> int:
+    try:
+        kind, report = _load_and_validate_log(file_path)
+    except (OSError, UnicodeDecodeError, BattleLogParseError) as exc:
+        print(f"Validation error for {file_path}: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"File: {file_path}")
+    print(f"Kind: {kind}")
+    print(f"Status: {report.status}")
+    print("Invariants:")
+    for item in report.results:
+        print(_format_invariant_line(item.invariant_id, item.name, item.status, item.details))
+    return 0 if report.passed else 1
+
+
+def _collect_batch_files(target: str) -> list[Path]:
+    candidate = Path(target)
+    if candidate.is_dir():
+        return sorted(p for p in candidate.rglob("*.json") if p.is_file())
+
+    deduped: dict[str, Path] = {}
+    for match in glob.glob(target, recursive=True):
+        path = Path(match)
+        if not path.is_file():
+            continue
+        key = os.path.normcase(str(path.resolve()))
+        deduped.setdefault(key, path)
+    return sorted(deduped.values(), key=lambda p: str(p))
+
+
+def _format_batch_issue_summary(report: ValidationReport) -> str:
+    parts: list[str] = []
+    for severity in ("FAIL", "WARN"):
+        items = [item for item in report.results if item.status == severity]
+        if not items:
+            continue
+        rendered = []
+        for item in items:
+            if item.details:
+                rendered.append(
+                    f"#{item.invariant_id} {item.name} ({'; '.join(item.details)})"
+                )
+            else:
+                rendered.append(f"#{item.invariant_id} {item.name}")
+        parts.append(f"{severity}: {', '.join(rendered)}")
+    return " | ".join(parts)
+
+
+def _run_validate_log_batch(target: str) -> int:
+    files = _collect_batch_files(target)
+    if not files:
+        print(f"No battle-log files matched: {target}", file=sys.stderr)
+        return 1
+
+    overall_counts = {"PASS": 0, "WARN": 0, "FAIL": 0, "ERROR": 0}
+    inv_counts: dict[int, dict[str, int]] = {
+        inv_id: {"PASS": 0, "WARN": 0, "FAIL": 0}
+        for inv_id in range(1, len(CANONICAL_INVARIANTS) + 1)
+    }
+
+    print(f"Batch audit: {target}")
+    print("Files:")
+    for file_path in files:
+        try:
+            kind, report = _load_and_validate_log(file_path)
+        except (OSError, UnicodeDecodeError, BattleLogParseError) as exc:
+            overall_counts["ERROR"] += 1
+            print(f"  [ERROR] {file_path} — {exc}")
+            continue
+
+        overall_counts[report.status] += 1
+        for item in report.results:
+            inv_counts[item.invariant_id][item.status] += 1
+
+        issue_summary = _format_batch_issue_summary(report)
+        suffix = f" — {issue_summary}" if issue_summary else ""
+        print(f"  [{report.status}] {file_path} ({kind}){suffix}")
+
+    print("Summary:")
+    print(
+        f"  Total: {len(files)} | PASS: {overall_counts['PASS']} | "
+        f"WARN: {overall_counts['WARN']} | FAIL: {overall_counts['FAIL']} | "
+        f"ERROR: {overall_counts['ERROR']}"
+    )
+    print("Invariants:")
+    for inv_id, name in enumerate(CANONICAL_INVARIANTS, start=1):
+        counts = inv_counts[inv_id]
+        print(
+            f"  #{inv_id} {name}: PASS={counts['PASS']} WARN={counts['WARN']} FAIL={counts['FAIL']}"
+        )
+
+    return 0 if (overall_counts["FAIL"] == 0 and overall_counts["ERROR"] == 0) else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for LimbudAssist."""
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.validate_log is not None:
+        return _run_validate_log(args.validate_log)
+    if args.validate_log_batch is not None:
+        return _run_validate_log_batch(args.validate_log_batch)
+
     cfg = load_config(args.config)
 
     if args.ui:
