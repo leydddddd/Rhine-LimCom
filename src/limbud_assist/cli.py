@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 import argparse
 from collections.abc import Mapping
+from datetime import datetime, timezone
 import glob
 import json
 import os
@@ -25,7 +26,12 @@ from limbud_assist.bridge.native_bridge import detach_native_bridge, ensure_nati
 from limbud_assist.config import AppConfig, load_config
 from limbud_assist.logging_setup import AssistLogger
 from limbud_assist.masterdb.loader import MasterDB
-from limbud_assist.paths import default_cache_dir, default_config_path, default_log_dir
+from limbud_assist.paths import (
+    default_cache_dir,
+    default_config_path,
+    default_data_dir,
+    default_log_dir,
+)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -85,6 +91,25 @@ def _build_parser() -> argparse.ArgumentParser:
         type=str,
         metavar="DIR_OR_GLOB",
         help="Batch-validate BattleLogSet/ReqPacket_BattleLog JSON files in a directory or glob offline.",
+    )
+    parser.add_argument(
+        "--record-battle",
+        type=Path,
+        metavar="PATH",
+        help="Validate a BattleLogSet/ReqPacket_BattleLog JSON file offline via P1 and append an observation row to JSONL.",
+    )
+    parser.add_argument(
+        "--variant",
+        type=str,
+        metavar="NAME",
+        help="Config variant label recorded with --record-battle.",
+    )
+    parser.add_argument(
+        "--observations",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="Output JSONL path for --record-battle (default: data/battle_log_observations.jsonl).",
     )
     return parser
 
@@ -319,6 +344,87 @@ def _run_validate_log_batch(target: str) -> int:
     return 0 if (overall_counts["FAIL"] == 0 and overall_counts["ERROR"] == 0) else 1
 
 
+def _build_observation_row(
+    file_path: Path,
+    variant: str,
+    kind: str,
+    report: ValidationReport,
+    cfg: AppConfig,
+    timestamp: str | None = None,
+) -> dict[str, object]:
+    """Build a structured JSONL observation record from a P1 ValidationReport."""
+    row_status = "PASS" if report.status == "PASS" else "WARN"
+    bl = cfg.battle_log
+    return {
+        "timestamp": timestamp or datetime.now(timezone.utc).isoformat(),
+        "variant": variant,
+        "source_file": str(file_path),
+        "kind": kind,
+        "status": row_status,
+        "validation_status": report.status,
+        "config_variant": {
+            "sanitize_enabled": bl.sanitize_enabled,
+            "enabled_transforms": list(bl.enabled_transforms),
+            "damage_factor": bl.damage_factor,
+            "defense_hp_delta": bl.defense_hp_delta,
+            "defense_mp_delta": bl.defense_mp_delta,
+            "sanitize_max_timescale": bl.sanitize_max_timescale,
+        },
+        "transforms_applied": [],
+        "invariants": [
+            {
+                "id": item.invariant_id,
+                "name": item.name,
+                "status": item.status,
+                "details": list(item.details),
+            }
+            for item in report.results
+        ],
+        "server_acceptance": {
+            "reward_settlement": None,
+            "error_popups": None,
+            "integrity_flags": None,
+        },
+        "notes": "",
+    }
+
+
+def _run_record_battle(
+    file_path: Path,
+    variant: str | None,
+    cfg: AppConfig,
+    observations_path: Path | None = None,
+) -> int:
+    if variant is None or not variant.strip():
+        print(
+            "--record-battle requires a non-empty --variant <name>.",
+            file=sys.stderr,
+        )
+        return 1
+
+    try:
+        kind, report = _load_and_validate_log(file_path)
+    except (OSError, UnicodeDecodeError, BattleLogParseError) as exc:
+        print(f"Observation error for {file_path}: {exc}", file=sys.stderr)
+        return 1
+
+    row = _build_observation_row(file_path, variant.strip(), kind, report, cfg)
+    out_path = (
+        observations_path
+        if observations_path is not None
+        else default_data_dir() / "battle_log_observations.jsonl"
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    print(
+        f"Recorded: {row['status']} (validation={row['validation_status']}) "
+        f"variant={row['variant']} file={file_path} -> {out_path}"
+    )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint for LimbudAssist."""
     parser = _build_parser()
@@ -328,6 +434,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _run_validate_log(args.validate_log)
     if args.validate_log_batch is not None:
         return _run_validate_log_batch(args.validate_log_batch)
+    if args.record_battle is not None:
+        if args.variant is None or not args.variant.strip():
+            print(
+                "--record-battle requires a non-empty --variant <name>.",
+                file=sys.stderr,
+            )
+            return 1
+        cfg = load_config(args.config)
+        return _run_record_battle(
+            args.record_battle,
+            args.variant,
+            cfg,
+            observations_path=args.observations,
+        )
 
     cfg = load_config(args.config)
 
