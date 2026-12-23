@@ -9,7 +9,13 @@ from limbud_assist.nav.graph import (
     ResolvedLocation,
 )
 from limbud_assist.nav.navigator import NavStatus, NavStepResult, ScreenNavigator
-from limbud_assist.nav.ui_graph import UiNodeMatch, resolve_ui_graph
+from limbud_assist.nav.ui_graph import (
+    TransitionInfo,
+    UiNodeMatch,
+    classify_transition,
+    resolve_ui_graph,
+    wait_until_not_transitioning,
+)
 
 __all__ = [
     "ACTIVE_RUN_BARRIER_NODES",
@@ -21,6 +27,9 @@ __all__ = [
     "NavigationGraph",
     "ResolvedLocation",
     "ScreenNavigator",
+    "TransitionInfo",
     "UiNodeMatch",
+    "classify_transition",
     "resolve_ui_graph",
+    "wait_until_not_transitioning",
 ]

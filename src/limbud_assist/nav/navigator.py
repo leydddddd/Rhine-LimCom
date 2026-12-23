@@ -85,6 +85,8 @@ class ScreenNavigator:
             confidence=match.confidence,
             source=match.source,
             in_transition=match.in_transition,
+            transition_status=match.transition_status,
+            transition_reasons=match.transition_reasons,
             is_active_run_barrier=match.is_active_run_barrier,
             matched_signatures=match.matched_signatures,
             active_panels=match.active_panels,
@@ -181,12 +183,21 @@ class ScreenNavigator:
             try:
                 loc = self.resolve_location()
             except BridgeBusyError as exc:
-                self._log("info", f"Bridge busy (503) during navigation poll; waiting ({exc}).")
+                self._log("info", f"Bridge busy (connecting) during navigation poll; waiting ({exc}).")
                 return NavStepResult(
                     status=NavStatus.WAIT,
                     current_node="Transition",
                     target_nodes=targets,
-                    message="Bridge busy (HTTP 503); waiting for scene/UI load.",
+                    message="Bridge busy (connecting); waiting for scene/UI load.",
+                    location=ResolvedLocation(
+                        node="Transition",
+                        confidence=1.0,
+                        source="bridge_busy",
+                        in_transition=True,
+                        transition_status="connecting",
+                        transition_reasons=("bridge_busy",),
+                        is_active_run_barrier=False,
+                    ),
                 )
         else:
             loc = location
@@ -204,11 +215,12 @@ class ScreenNavigator:
 
         # 2. Transition wait
         if loc.in_transition:
+            status_label = loc.transition_status or "scene_transition"
             return NavStepResult(
                 status=NavStatus.WAIT,
                 current_node=loc.node,
                 target_nodes=targets,
-                message="UI transition in progress; waiting.",
+                message=f"UI transition in progress ({status_label}); waiting.",
                 location=loc,
             )
 

@@ -81,6 +81,17 @@ class DirectBridgeClient:
                     json=json_body,
                     timeout=self.timeout,
                 )
+            except requests.Timeout as exc:
+                if is_get and attempt + 1 < max_attempts:
+                    delay = self.retry_503_delay_sec * (2**attempt)
+                    if delay > 0.0:
+                        time.sleep(delay)
+                    continue
+                msg = f"{method} {path} failed: {exc}"
+                self._log_error(msg)
+                if is_get:
+                    raise BridgeBusyError(msg) from exc
+                raise BridgeError(msg) from exc
             except requests.RequestException as exc:
                 msg = f"{method} {path} failed: {exc}"
                 self._log_error(msg)

@@ -629,7 +629,8 @@ def test_live_v3_loading_scene_and_md_popups() -> None:
     )
     assert loading_match.node == "Loading"
     assert loading_match.in_transition is True
-    assert loading_match.source == "scene"
+    assert loading_match.source == "transition:loading"
+    assert loading_match.transition_status == "loading"
 
     client = MagicMock()
     client.get_ui.return_value = {"scene": "LoadingScene"}
@@ -948,3 +949,128 @@ def test_login_to_lobby_allows_extended_retries_while_normal_edges_cap() -> None
     res_stuck_normal = nav.step_toward("MirrorDungeonEntrance")
     assert res_stuck_normal.status == NavStatus.STUCK
     assert client.click_button.call_count == 6
+
+
+def test_classify_transition_statuses_priorities_and_error_safety() -> None:
+    from limbud_assist.nav import TransitionInfo, classify_transition
+
+    graph = NavigationGraph.load_default()
+    assert "Transition" in graph.nodes
+    assert "Loading" in graph.nodes
+    assert graph.nodes["Transition"].kind == "transition"
+    assert graph.nodes["Loading"].kind == "transition"
+    assert graph.is_active_run_barrier("Transition") is False
+    assert graph.is_active_run_barrier("Loading") is False
+
+    # 1. Structured nav.transition payloads & legacy fallbacks
+    pb = classify_transition(
+        {
+            "activePanels": [
+                {"kind": "UIPanel", "typeName": "DataDownloadPopupUI", "isOpened": True, "progress": 0.42}
+            ],
+            "nav": {"isNetworking": True, "inTransition": True},
+        }
+    )
+    assert pb.active is True
+    assert pb.status == "progress_bar"
+    assert pb.progress == 0.42
+    pb_match = resolve_ui_graph(
+        {"activePanels": [{"kind": "UIPanel", "typeName": "DataDownloadPopupUI", "isOpened": True}]},
+        graph=graph,
+    )
+    assert pb_match.node == "Loading"
+    assert pb_match.source == "transition:progress_bar"
+    assert pb_match.transition_status == "progress_bar"
+
+    # Loading scene (case-insensitive substring)
+    ld_match = resolve_ui_graph({"scene": "BattleLoadingScene"}, graph=graph)
+    assert ld_match.node == "Loading"
+    assert ld_match.source == "transition:loading"
+    assert ld_match.transition_status == "loading"
+    assert "loading_scene" in ld_match.transition_reasons
+
+    # Connecting
+    conn_match = resolve_ui_graph({"scene": "MainUIScene", "nav": {"isNetworking": True}}, graph=graph)
+    assert conn_match.node == "Transition"
+    assert conn_match.source == "transition:connecting"
+    assert conn_match.transition_status == "connecting"
+
+    # Fade (BlackFadePanelUI & active UniTaskFadeEffectUIPanel)
+    fade_match = resolve_ui_graph(
+        {"activePanels": [{"kind": "UIPanel", "typeName": "BlackFadePanelUI", "isOpened": True}]},
+        graph=graph,
+    )
+    assert fade_match.node == "Transition"
+    assert fade_match.transition_status == "fade"
+
+    active_unitask = classify_transition(
+        {"activePanels": [{"kind": "UIPanel", "typeName": "UniTaskFadeEffectUIPanel", "isOpened": True, "isFading": True}]}
+    )
+    assert active_unitask.active is True
+    assert active_unitask.status == "fade"
+
+    # Idle UniTaskFadeEffectUIPanel (isOpened=True without isFading) must STILL NOT trigger Transition
+    idle_unitask = classify_transition(
+        {
+            "scene": "MainUIScene",
+            "nav": {"inTransition": False, "openPanels": ["MAINLOBBYUIPANEL"]},
+            "activePanels": [{"kind": "UIPanel", "typeName": "UniTaskFadeEffectUIPanel", "isOpened": True}],
+        }
+    )
+    assert idle_unitask == TransitionInfo()
+
+    # input_blocked via nav.transition and top-level/nav flag
+    ib_match = resolve_ui_graph(
+        {
+            "nav": {
+                "transition": {
+                    "active": True,
+                    "status": "input_blocked",
+                    "reasons": ["img_blockInput"],
+                    "label": "Signing in",
+                }
+            }
+        },
+        graph=graph,
+    )
+    assert ib_match.node == "Transition"
+    assert ib_match.transition_status == "input_blocked"
+    assert ib_match.transition_reasons == ("img_blockInput",)
+
+    # 2. Safety invariant: NetworkErrorPopup and FatalErrorPopup are NEVER masked as transitions
+    net_err_payload = {
+        "scene": "LoadingScene",
+        "nav": {"isNetworking": True, "inTransition": True, "transition": {"active": True, "status": "connecting"}},
+        "FadeEffect": {"active": True},
+        "buttons": [
+            {"path": "/Canvas/[Rect]ErrorUI/[Image]Frame/[Button]Retry", "name": "[Button]Retry", "interactable": True}
+        ],
+    }
+    assert classify_transition(net_err_payload).active is False
+    assert resolve_ui_graph(net_err_payload, graph=graph).node == "NetworkErrorPopup"
+
+    fatal_err_payload = {
+        "scene": "LoadingScene",
+        "nav": {"isNetworking": True, "inTransition": True, "transition": {"active": True, "status": "progress_bar"}},
+        "activePanels": [{"kind": "UIPopup", "typeName": "ErrorUI", "isOpened": True}],
+        "buttons": [
+            {"path": "/Canvas/[Rect]ErrorUI/[Image]Frame/[Button]Report", "name": "[Button]Report", "interactable": True}
+        ],
+    }
+    assert classify_transition(fatal_err_payload).active is False
+    assert resolve_ui_graph(fatal_err_payload, graph=graph).node == "FatalErrorPopup"
+
+    # 3. ScreenNavigator includes transition_status in wait message & connecting on BridgeBusyError
+    nav_client = MagicMock()
+    nav_client.get_mirror_state.return_value = {"available": False}
+    nav_client.get_ui.return_value = {"scene": "MainUIScene", "nav": {"isNetworking": True}}
+    nav = ScreenNavigator(graph, nav_client)
+    wait_step = nav.step_toward("Lobby")
+    assert wait_step.status == NavStatus.WAIT
+    assert "connecting" in wait_step.message
+    assert wait_step.location is not None and wait_step.location.transition_status == "connecting"
+
+    nav_client.get_ui.side_effect = BridgeBusyError("Read timed out")
+    busy_step = nav.step_toward("Lobby")
+    assert busy_step.status == NavStatus.WAIT
+    assert busy_step.location is not None and busy_step.location.transition_status == "connecting"

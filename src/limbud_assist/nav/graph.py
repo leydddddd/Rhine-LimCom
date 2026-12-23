@@ -154,6 +154,8 @@ class ResolvedLocation:
     confidence: float = 1.0
     source: str = ""
     in_transition: bool = False
+    transition_status: str = "none"
+    transition_reasons: tuple[str, ...] = ()
     is_active_run_barrier: bool = False
     matched_signatures: tuple[str, ...] = ()
     active_panels: tuple[str, ...] = ()

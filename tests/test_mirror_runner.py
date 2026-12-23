@@ -374,17 +374,11 @@ def test_runner_contract_with_live_mirror_service_payloads() -> None:
     # Starts on Drive, navigates to MirrorDungeonEntrance, enters MD, handles MirrorService schema
     ui_seq = [
         {"nav": {"openPanels": ["CHAPTERSELECTIONUIPANEL"]}},
-        {"nav": {"openPanels": ["MIRRORDUNGEONENTRANCESCROLLUIPANEL"]}},
         {
+            "nav": {"openPanels": ["MIRRORDUNGEONENTRANCESCROLLUIPANEL"]},
             "buttons": [
                 {"path": "MirrorDungeonEntranceScrollUIPanel/button_enter", "name": "button_enter", "interactable": True}
-            ]
-        },
-        {
-            "buttons": [
-                {"path": "MirrorDungeonSelectCharacterUIPanel/[Toggle]TeamToggle (1)", "interactable": True},
-                {"path": "MirrorDungeonSelectCharacterUIPanel/[Script]EnterManager/[Button]StartBattle", "interactable": True},
-            ]
+            ],
         },
         {
             "buttons": [
@@ -3653,4 +3647,358 @@ def test_p2_season5_shop_enhance_and_heal_submodals() -> None:
         (heal_confirm, "Confirm"),
         (portrait_sinner4, "4"),
         (heal_confirm, "Confirm"),
+    ]
+
+
+def test_proc2_live_personality_formation_textok_no_loop_and_proc_stall_watchdog() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            auto_claim_achievements=False,
+            teams=[TeamProfile(formation_id=0, name="Team #1", primary_archetype="Burn")],
+        )
+    )
+    team_toggle_1 = "PersonalityFormationUIPanel(Clone)/[Rect]Team/[Toggle]TeamToggle (1)"
+    form_start = "PersonalityFormationUIPanel(Clone)/[Script]EnterManager/[Button]StartBattle"
+    form_ok = "TextOkPopup_Canvas Variant(Clone)/PanelGroup/PopupBase/Container/[Rect]Buttons/[Button]Ok"
+
+    class Proc2FormationClient:
+        def __init__(self, timeline: list[tuple[dict[str, Any], dict[str, Any]]]) -> None:
+            self._timeline = list(timeline)
+            self._idx = 0
+            self._cur = self._timeline[0]
+            self.clicks: list[tuple[str, str]] = []
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self, *_: Any) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            self._cur = self._timeline[min(self._idx, len(self._timeline) - 1)]
+            self._idx += 1
+            return dict(self._cur[0])
+
+        def get_ui(self) -> dict[str, Any]:
+            return dict(self._cur[1])
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    proc2_mirror = {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "remainRewardEvents": [2]}
+    ui_team_selected = {
+        "scene": "MainUIScene",
+        "buttons": [
+            {"path": team_toggle_1, "text": "Team #1", "isToggle": True, "isOn": True, "interactable": True},
+            {"path": form_start, "text": "Start", "interactable": True},
+        ],
+    }
+    ui_textok = {
+        "scene": "MainUIScene",
+        "activePanels": [{"kind": "UIPopup", "typeName": "TextOkPopup_Canvas Variant", "popupType": "TEXT_OK", "isOpened": True}],
+        "buttons": [
+            {"path": team_toggle_1, "text": "Team #1", "isToggle": True, "isOn": True, "interactable": True},
+            {"path": form_start, "text": "Start", "interactable": True},
+            {"path": form_ok, "text": "OK", "interactable": True},
+        ],
+    }
+
+    # 1. With remainEvents=[2], live PersonalityFormationUIPanel + TextOkPopup handles StartBattle -> TextOkPopup cleanly
+    c_ok = Proc2FormationClient(
+        [
+            (proc2_mirror, ui_team_selected),
+            (proc2_mirror, ui_textok),
+            ({"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True}, {"scene": "MirrorDungeonScene", "buttons": []}),
+        ]
+    )
+    assert MirrorDungeonRunner(cfg, c_ok, db, AssistLogger(), poll_interval_sec=0.0, stall_limit=4).run() == 0
+    assert c_ok.clicks[:2] == [
+        (form_start, "Confirm"),
+        (form_ok, "Confirm"),
+    ]
+    assert not any("TeamToggle" in p for p, _ in c_ok.clicks)
+
+    # 2. If TextOkPopup stays stuck forever with remainEvents=[2], proc_stall watchdog exits cleanly at stall_limit
+    c_stuck = Proc2FormationClient([(proc2_mirror, ui_textok)])
+    logs: list[str] = []
+    assert (
+        MirrorDungeonRunner(
+            cfg, c_stuck, db, AssistLogger(on_line=logs.append), poll_interval_sec=0.0, max_steps=50, stall_limit=3
+        ).run()
+        == 0
+    )
+    assert len(c_stuck.clicks) <= 4
+    assert any("stalled" in line.lower() for line in logs)
+
+
+def test_proc3_empty_theme_packs_waits_without_theme_none_spam() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(mirror=MirrorConfig(run_count=1, auto_claim_achievements=False))
+
+    client = ScriptedMirrorClient(
+        mirror_sequence=[
+            {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1, "_RemainRewardEvents": [3], "themePacks": []},
+        ]
+    )
+    logs: list[str] = []
+    code = MirrorDungeonRunner(
+        cfg, client, db, AssistLogger(on_line=logs.append), poll_interval_sec=0.0, max_steps=50, stall_limit=3
+    ).run()
+    assert code == 0
+    assert client.clicks == []
+    assert any("Waiting for theme pack candidates to load" in line for line in logs)
+    assert not any("Theme_None" in p for p, _ in client.clicks)
+
+
+def test_shop_fusion_coords_and_submodal_attempt_cap_exhausts_cleanly() -> None:
+    db = MasterDB(
+        gifts={
+            9007: EgoGiftMeta(gift_id=9007, name="Ing A", tier=1, keyword="Sinking"),
+            9008: EgoGiftMeta(gift_id=9008, name="Ing B", tier=1, keyword="Rupture"),
+            9009: EgoGiftMeta(gift_id=9009, name="Ing C", tier=1, keyword="Charge"),
+        },
+        themes={},
+    )
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            run_count=1,
+            auto_claim_achievements=False,
+            teams=[TeamProfile(formation_id=0, name="Burn Squad", primary_archetype="Burn")],
+            shop=ShopStrategyConfig(
+                cost_reserve=0,
+                max_normal_refresh=0,
+                max_keyword_refresh=0,
+                do_not_enhance=True,
+                do_not_fuse=False,
+                fuse_mode="system_only",
+                skill_replacement=False,
+            ),
+        )
+    )
+    opener = "MirrorDungeonShopUI_Season5/Item_EgoGiftComposite"
+    leave_btn = "MirrorDungeonShopUI_Season5/[Script]JudgeButton/[Button]ButtonPanel"
+    close_btn = "/Combine/Button_close"
+    slot_9007 = "/Combine/Slot_9007"
+
+    fusion_stuck_state = {
+        "available": True,
+        "isRunning": True,
+        "dungeonId": 1,
+        "currentFloor": 2,
+        "currentNodeId": 20301,
+        "cost": 200,
+        "ownedGiftIds": [9007, 9008, 9009],
+        "shop": {
+            "active": True,
+            "slots": [],
+            "subModals": {
+                "fusion": {
+                    "active": True,
+                    "closeButtonPath": close_btn,
+                    "combineButtonPath": "/Combine/btn_combine",
+                    "ownedSlots": [
+                        {"giftId": 9007, "isSelected": False, "allowCombine": True, "buttonPath": slot_9007, "centerX": 310, "centerY": 420},
+                        {"giftId": 9008, "isSelected": False, "allowCombine": True, "buttonPath": "/Combine/Slot_9008", "centerX": 410, "centerY": 420},
+                        {"giftId": 9009, "isSelected": False, "allowCombine": True, "buttonPath": "/Combine/Slot_9009", "centerX": 510, "centerY": 420},
+                    ],
+                },
+                "enhance": {"active": False, "slots": []},
+                "heal": {"active": False},
+            },
+        },
+    }
+    fusion_closed_state = {
+        "available": True,
+        "isRunning": True,
+        "dungeonId": 1,
+        "currentFloor": 2,
+        "currentNodeId": 20301,
+        "cost": 200,
+        "ownedGiftIds": [9007, 9008, 9009],
+        "shop": {
+            "active": True,
+            "slots": [],
+            "subModals": {"fusion": {"active": False, "ownedSlots": []}, "enhance": {"active": False}, "heal": {"active": False}},
+        },
+    }
+    shop_ui = {
+        "scene": "MirrorDungeonScene",
+        "buttons": [
+            {"path": opener, "name": "Item_EgoGiftComposite", "text": "Fuse", "interactable": True},
+            {"path": leave_btn, "name": "[Button]ButtonPanel", "text": "Leave", "interactable": True},
+        ],
+    }
+
+    class StuckFusionClient:
+        def __init__(self) -> None:
+            self._timeline = [
+                (fusion_stuck_state, shop_ui),
+                (fusion_stuck_state, shop_ui),
+                (fusion_stuck_state, shop_ui),
+                (fusion_stuck_state, shop_ui),
+                (fusion_closed_state, shop_ui),
+                ({"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True}, {"scene": "MirrorDungeonScene", "buttons": []}),
+            ]
+            self._idx = 0
+            self._cur = self._timeline[0]
+            self.clicks: list[dict[str, Any]] = []
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self, *_: Any) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            self._cur = self._timeline[min(self._idx, len(self._timeline) - 1)]
+            self._idx += 1
+            return dict(self._cur[0])
+
+        def get_ui(self) -> dict[str, Any]:
+            return dict(self._cur[1])
+
+        def click_button(
+            self,
+            path: str = "",
+            text: str = "",
+            target_x: int | None = None,
+            target_y: int | None = None,
+            **_: Any,
+        ) -> dict[str, Any]:
+            self.clicks.append({"path": path, "text": text, "target_x": target_x, "target_y": target_y})
+            return {"ok": True}
+
+    client = StuckFusionClient()
+    logs: list[str] = []
+    assert MirrorDungeonRunner(cfg, client, db, AssistLogger(on_line=logs.append), poll_interval_sec=0.0, max_steps=20).run() == 0
+    slot_clicks = [c for c in client.clicks if c["path"] == slot_9007]
+    assert len(slot_clicks) == 3
+    assert all(c["target_x"] == 310 and c["target_y"] == 420 for c in slot_clicks)
+    assert client.clicks[3]["path"] == close_btn
+    assert client.clicks[4]["path"] == leave_btn
+    assert not any(c["path"] == opener for c in client.clicks)
+    assert any("attempt cap (3)" in line for line in logs)
+
+
+def test_transition_status_emission_and_stage_info_formation_cooldown(monkeypatch: Any) -> None:
+    import limbud_assist.mirror.runner as runner_mod
+
+    fake_now = [10.0]
+    monkeypatch.setattr(runner_mod.time, "monotonic", lambda: fake_now[0])
+    monkeypatch.setattr(runner_mod.time, "sleep", lambda _s: None)
+
+    db = _build_test_db()
+    cfg = AppConfig(mirror=MirrorConfig(run_count=1, auto_claim_achievements=False))
+    stage_info_btn = "StageInfoUI/[Button]EnterButton"
+    formation_btn = "DungeonFormationUIPanel (Ver 2.0)/[Script]EnterManager/[Button]StartBattle"
+
+    class TransitionAndOverlayClient:
+        def __init__(self) -> None:
+            self.clicks: list[tuple[str, str]] = []
+            self._idx = 0
+            self._timeline: list[tuple[float, dict[str, Any], dict[str, Any]]] = [
+                # Progress bar transition (2 polls -> logs once, emits TRANSITION · PROGRESS_BAR)
+                (
+                    10.0,
+                    {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1},
+                    {"activePanels": [{"kind": "UIPanel", "typeName": "DataDownloadPopupUI", "isOpened": True}]},
+                ),
+                (
+                    10.2,
+                    {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1},
+                    {"activePanels": [{"kind": "UIPanel", "typeName": "DataDownloadPopupUI", "isOpened": True}]},
+                ),
+                # Connecting transition
+                (
+                    10.4,
+                    {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1},
+                    {"scene": "MirrorDungeonScene", "nav": {"isNetworking": True}},
+                ),
+                # MD_StageInfo twice within 1.0s -> clicks only once due to _in_async_transition_cooldown
+                (
+                    11.0,
+                    {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1},
+                    {"scene": "MirrorDungeonScene", "buttons": [{"path": stage_info_btn, "text": "To Battle!", "interactable": True}]},
+                ),
+                (
+                    11.5,
+                    {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1},
+                    {"scene": "MirrorDungeonScene", "buttons": [{"path": stage_info_btn, "text": "To Battle!", "interactable": True}]},
+                ),
+                # MD_DungeonFormation at t=14.0 (clicks #1), t=16.2 (suppressed by 2.5s backoff), t=16.6 (clicks #2)
+                (
+                    14.0,
+                    {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1},
+                    {"scene": "MirrorDungeonScene", "buttons": [{"path": formation_btn, "text": "To Battle!", "interactable": True}]},
+                ),
+                (
+                    16.2,
+                    {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1},
+                    {"scene": "MirrorDungeonScene", "buttons": [{"path": formation_btn, "text": "To Battle!", "interactable": True}]},
+                ),
+                (
+                    16.6,
+                    {"available": True, "isRunning": True, "dungeonId": 1, "currentFloor": 1},
+                    {"scene": "MirrorDungeonScene", "buttons": [{"path": formation_btn, "text": "To Battle!", "interactable": True}]},
+                ),
+                # Cleared
+                (
+                    18.0,
+                    {"available": True, "isRunning": False, "dungeonId": -1, "isCleared": True},
+                    {"scene": "MirrorDungeonScene", "buttons": []},
+                ),
+            ]
+
+        def assert_actk_safe(self) -> dict[str, Any]:
+            return {"status": "ok"}
+
+        def set_speed(self, scale: float) -> dict[str, Any]:
+            return {"ok": True}
+
+        def reset_speed(self, *_: Any) -> dict[str, Any]:
+            return {"ok": True}
+
+        def get_mirror_state(self) -> dict[str, Any]:
+            self._cur_idx = min(self._idx, len(self._timeline) - 1)
+            ts, m, _ = self._timeline[self._cur_idx]
+            self._idx += 1
+            fake_now[0] = ts
+            return dict(m)
+
+        def get_ui(self) -> dict[str, Any]:
+            _, _, u = self._timeline[self._cur_idx]
+            return dict(u)
+
+        def click_button(self, path: str = "", text: str = "", **_: Any) -> dict[str, Any]:
+            self.clicks.append((path, text))
+            return {"ok": True}
+
+    statuses: list[str] = []
+    logs: list[str] = []
+    client = TransitionAndOverlayClient()
+    code = MirrorDungeonRunner(
+        cfg,
+        client,
+        db,
+        AssistLogger(on_line=logs.append),
+        on_status=statuses.append,
+        poll_interval_sec=0.2,
+    ).run()
+    assert code == 0
+    assert "TRANSITION · PROGRESS_BAR" in statuses
+    assert "TRANSITION · CONNECTING" in statuses
+    assert sum(1 for line in logs if "Transition in progress (progress_bar" in line) == 1
+    assert [c for c in client.clicks if "EnterButton" in c[0]] == [(stage_info_btn, "To Battle!")]
+    assert [c for c in client.clicks if "StartBattle" in c[0]] == [
+        (formation_btn, "To Battle!"),
+        (formation_btn, "To Battle!"),
     ]

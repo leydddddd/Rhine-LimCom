@@ -5,6 +5,24 @@
     "description": "Live-calibrated Limbus Company UI navigation ego graph."
   },
   "nodes": {
+    "Transition": {
+      "kind": "transition",
+      "description": "Transient UI fade, network connecting, or scene transition wait state.",
+      "signature_paths": [],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
+    "Loading": {
+      "kind": "transition",
+      "description": "Scene loading or progress-bar download screen.",
+      "signature_paths": [
+        "LoadingScene"
+      ],
+      "panel_types": [],
+      "popup_types": [],
+      "phase_types": []
+    },
     "Login": {
       "kind": "screen",
       "description": "Title / login screen before entering MainUI.",

@@ -405,3 +405,83 @@ def test_bridge_busy_503_get_retries_and_select_mirror_theme() -> None:
         dry.close()
         server.shutdown()
         server.server_close()
+
+
+def test_direct_bridge_get_timeout_retries_and_raises_bridge_busy_error(monkeypatch: Any) -> None:
+    import requests as req_lib
+
+    import limbud_assist.bridge.client as client_mod
+
+    slept: list[float] = []
+    monkeypatch.setattr(client_mod.time, "sleep", lambda sec: slept.append(float(sec)))
+
+    logs: list[str] = []
+    client = DirectBridgeClient(
+        base_url="http://127.0.0.1:8767",
+        timeout=0.5,
+        logger=AssistLogger(on_line=logs.append),
+        retry_503_delay_sec=0.25,
+    )
+    try:
+        # 1. GET Timeout retries 3 times with backoff and succeeds on 3rd attempt
+        attempts = {"count": 0}
+
+        class FakeResp:
+            status_code = 200
+            text = '{"status": "ok"}'
+
+            @staticmethod
+            def json() -> dict[str, Any]:
+                return {"status": "ok"}
+
+        def fake_request_recover(method: str, url: str, **_: Any) -> FakeResp:
+            attempts["count"] += 1
+            if attempts["count"] < 3:
+                raise req_lib.ReadTimeout("Read timed out. (read timeout=3.0)")
+            return FakeResp()
+
+        monkeypatch.setattr(client._session, "request", fake_request_recover)
+        assert client.get_health() == {"status": "ok"}
+        assert attempts["count"] == 3
+        assert slept == [0.25, 0.5]
+
+        # 2. Persistent GET Timeout raises BridgeBusyError after 3 attempts
+        slept.clear()
+        attempts["count"] = 0
+
+        def fake_request_always_timeout(method: str, url: str, **_: Any) -> FakeResp:
+            attempts["count"] += 1
+            raise req_lib.ReadTimeout("Read timed out. (read timeout=3.0)")
+
+        monkeypatch.setattr(client._session, "request", fake_request_always_timeout)
+        with pytest.raises(BridgeBusyError, match="Read timed out"):
+            client.get_health()
+        assert attempts["count"] == 3
+        assert slept == [0.25, 0.5]
+
+        # 3. ConnectionError still raises BridgeError (NOT BridgeBusyError) immediately without retries
+        slept.clear()
+        attempts["count"] = 0
+
+        def fake_request_conn_err(method: str, url: str, **_: Any) -> FakeResp:
+            attempts["count"] += 1
+            raise req_lib.ConnectionError("Connection refused")
+
+        monkeypatch.setattr(client._session, "request", fake_request_conn_err)
+        with pytest.raises(BridgeError) as exc_info:
+            client.get_health()
+        assert not isinstance(exc_info.value, BridgeBusyError)
+        assert attempts["count"] == 1
+        assert slept == []
+
+        # 4. POST Timeout does NOT retry and raises BridgeError (NOT BridgeBusyError)
+        slept.clear()
+        attempts["count"] = 0
+        monkeypatch.setattr(client._session, "request", fake_request_always_timeout)
+        with pytest.raises(BridgeError) as post_exc:
+            client.click_button(path="X")
+        assert not isinstance(post_exc.value, BridgeBusyError)
+        assert attempts["count"] == 1
+        assert slept == []
+    finally:
+        client.close()

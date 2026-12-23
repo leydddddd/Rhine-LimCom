@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import time
 from typing import Any
 
-from limbud_assist.bridge.client import BridgeError, SpeedHackTrippedError
+from limbud_assist.bridge.client import BridgeBusyError, BridgeError, SpeedHackTrippedError
 from limbud_assist.config import AutoClaimConfig
 from limbud_assist.logging_setup import AssistLogger
 from limbud_assist.mirror.achievements import MirrorAchievementClaimer
+from limbud_assist.nav.ui_graph import wait_until_not_transitioning
 
 
 def _pending_count(account: dict[str, Any], keys: tuple[str, ...], nested_keys: tuple[str, ...]) -> int:
@@ -40,10 +42,66 @@ def _pending_count(account: dict[str, Any], keys: tuple[str, ...], nested_keys: 
 class AutoClaimRunner:
     """Navigates only to enabled reward screens whose live /account count or red-dot > 0."""
 
-    def __init__(self, cfg: AutoClaimConfig, client: Any, logger: AssistLogger) -> None:
+    def __init__(
+        self,
+        cfg: AutoClaimConfig,
+        client: Any,
+        logger: AssistLogger,
+        poll_interval_sec: float = 0.2,
+    ) -> None:
         self.cfg = cfg
         self.client = client
         self.logger = logger
+        self.poll_interval_sec = max(0.0, float(poll_interval_sec))
+
+    def _assert_actk_safe_with_wait(self, stop_check: Callable[[], bool] | None = None) -> None:
+        for attempt in range(5):
+            if stop_check is not None and stop_check():
+                return
+            try:
+                self.client.assert_actk_safe()
+                return
+            except BridgeBusyError:
+                if attempt >= 4:
+                    raise
+                if self.poll_interval_sec > 0.0:
+                    time.sleep(self.poll_interval_sec)
+
+    def _get_account_with_wait(self, stop_check: Callable[[], bool] | None = None) -> dict[str, Any]:
+        for attempt in range(5):
+            if stop_check is not None and stop_check():
+                return {}
+            try:
+                return self.client.get_account()
+            except BridgeBusyError:
+                if attempt >= 4:
+                    raise
+                if self.poll_interval_sec > 0.0:
+                    time.sleep(self.poll_interval_sec)
+        return {}
+
+    def _click_button_after_transition(
+        self,
+        path: str,
+        text: str,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        wait_until_not_transitioning(
+            self.client,
+            self.logger,
+            max_polls=10,
+            poll_interval=self.poll_interval_sec,
+            stop_check=stop_check,
+        )
+        for attempt in range(3):
+            try:
+                return self.client.click_button(path=path, text=text)
+            except BridgeBusyError:
+                if attempt >= 2:
+                    raise
+                if self.poll_interval_sec > 0.0:
+                    time.sleep(self.poll_interval_sec)
+        return {}
 
     def run(self, stop_check: Callable[[], bool] | None = None) -> dict[str, Any]:
         """Claim all enabled pending rewards while skipping zero-work screens."""
@@ -54,8 +112,8 @@ class AutoClaimRunner:
             if stop_check is not None and stop_check():
                 return {"ok": True, "claimed": claimed, "skipped": skipped, "reason": "stopped"}
 
-            self.client.assert_actk_safe()
-            account = self.client.get_account()
+            self._assert_actk_safe_with_wait(stop_check)
+            account = self._get_account_with_wait(stop_check)
 
             # 1. Battle Pass Missions
             bp_missions_pending = _pending_count(
@@ -83,14 +141,15 @@ class AutoClaimRunner:
             if self.cfg.bp_missions and bp_missions_pending > 0:
                 if stop_check is not None and stop_check():
                     return {"ok": True, "claimed": claimed, "skipped": skipped, "reason": "stopped"}
-                self.client.assert_actk_safe()
-                self.client.click_button(path="MainUIScene/_battlePassBtn", text="BattlePassUIPopup")
-                self.client.click_button(path="BattlePassUIPopup/_missionTabBtn", text="Mission")
-                self.client.click_button(
-                    path="BattlePassUIPopup/_missionClaimAllBtn",
-                    text="BattlePassMissionRewardAll",
+                self._assert_actk_safe_with_wait(stop_check)
+                self._click_button_after_transition("MainUIScene/_battlePassBtn", "BattlePassUIPopup", stop_check)
+                self._click_button_after_transition("BattlePassUIPopup/_missionTabBtn", "Mission", stop_check)
+                self._click_button_after_transition(
+                    "BattlePassUIPopup/_missionClaimAllBtn",
+                    "BattlePassMissionRewardAll",
+                    stop_check,
                 )
-                self.client.click_button(path="BattlePassUIPopup/_closeBtn", text="Close")
+                self._click_button_after_transition("BattlePassUIPopup/_closeBtn", "Close", stop_check)
                 claimed.append("bp_missions")
                 self.logger.info("Main", f"Claimed Battle Pass Missions ({bp_missions_pending} pending).")
             else:
@@ -120,18 +179,20 @@ class AutoClaimRunner:
             if self.cfg.bp_rewards and bp_rewards_pending > 0:
                 if stop_check is not None and stop_check():
                     return {"ok": True, "claimed": claimed, "skipped": skipped, "reason": "stopped"}
-                self.client.assert_actk_safe()
-                self.client.click_button(path="MainUIScene/_battlePassBtn", text="BattlePassUIPopup")
-                self.client.click_button(path="BattlePassUIPopup/_rewardTabBtn", text="Reward")
-                self.client.click_button(
-                    path="BattlePassUIPopup/_rewardClaimAllBtn",
-                    text="BattlePassRewardAll",
+                self._assert_actk_safe_with_wait(stop_check)
+                self._click_button_after_transition("MainUIScene/_battlePassBtn", "BattlePassUIPopup", stop_check)
+                self._click_button_after_transition("BattlePassUIPopup/_rewardTabBtn", "Reward", stop_check)
+                self._click_button_after_transition(
+                    "BattlePassUIPopup/_rewardClaimAllBtn",
+                    "BattlePassRewardAll",
+                    stop_check,
                 )
-                self.client.click_button(
-                    path="BattlePassUIPopup/_exRewardBtn",
-                    text="BattlePassExLevelReward",
+                self._click_button_after_transition(
+                    "BattlePassUIPopup/_exRewardBtn",
+                    "BattlePassExLevelReward",
+                    stop_check,
                 )
-                self.client.click_button(path="BattlePassUIPopup/_closeBtn", text="Close")
+                self._click_button_after_transition("BattlePassUIPopup/_closeBtn", "Close", stop_check)
                 claimed.append("bp_rewards")
                 self.logger.info("Main", f"Claimed Battle Pass Rewards ({bp_rewards_pending} pending).")
             else:
@@ -156,10 +217,10 @@ class AutoClaimRunner:
             if self.cfg.mail and mail_pending > 0:
                 if stop_check is not None and stop_check():
                     return {"ok": True, "claimed": claimed, "skipped": skipped, "reason": "stopped"}
-                self.client.assert_actk_safe()
-                self.client.click_button(path="MainUIScene/_mailboxBtn", text="Mailbox")
-                self.client.click_button(path="MailboxPopup/_unsealAllBtn", text="UnsealMails")
-                self.client.click_button(path="MailboxPopup/_closeBtn", text="Close")
+                self._assert_actk_safe_with_wait(stop_check)
+                self._click_button_after_transition("MainUIScene/_mailboxBtn", "Mailbox", stop_check)
+                self._click_button_after_transition("MailboxPopup/_unsealAllBtn", "UnsealMails", stop_check)
+                self._click_button_after_transition("MailboxPopup/_closeBtn", "Close", stop_check)
                 claimed.append("mail")
                 self.logger.info("Main", f"Claimed Mailbox ({mail_pending} item(s)).")
             else:
@@ -182,10 +243,10 @@ class AutoClaimRunner:
             if self.cfg.attendance and attendance_pending > 0:
                 if stop_check is not None and stop_check():
                     return {"ok": True, "claimed": claimed, "skipped": skipped, "reason": "stopped"}
-                self.client.assert_actk_safe()
-                self.client.click_button(path="MainUIScene/_attendanceBtn", text="Attendance")
-                self.client.click_button(path="AttendancePopup/_claimBtn", text="Claim")
-                self.client.click_button(path="AttendancePopup/_closeBtn", text="Close")
+                self._assert_actk_safe_with_wait(stop_check)
+                self._click_button_after_transition("MainUIScene/_attendanceBtn", "Attendance", stop_check)
+                self._click_button_after_transition("AttendancePopup/_claimBtn", "Claim", stop_check)
+                self._click_button_after_transition("AttendancePopup/_closeBtn", "Close", stop_check)
                 claimed.append("attendance")
                 self.logger.info("Main", f"Claimed Attendance rewards ({attendance_pending} pending).")
             else:
@@ -196,7 +257,11 @@ class AutoClaimRunner:
             if self.cfg.md_achievements:
                 if stop_check is not None and stop_check():
                     return {"ok": True, "claimed": claimed, "skipped": skipped, "reason": "stopped"}
-                ach_result = MirrorAchievementClaimer(self.client, self.logger).run(stop_check=stop_check)
+                ach_result = MirrorAchievementClaimer(
+                    self.client,
+                    self.logger,
+                    poll_interval_sec=self.poll_interval_sec,
+                ).run(stop_check=stop_check)
                 if not ach_result.get("ok", False):
                     return {
                         "ok": False,

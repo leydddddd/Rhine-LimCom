@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
+import time
 from typing import Any
 
+from limbud_assist.bridge.client import BridgeBusyError
 from limbud_assist.nav.graph import ACTIVE_RUN_BARRIER_NODES, NavEdge, NavigationGraph
 
 _POPUP_TYPE_TO_NODE: dict[str, str] = {
@@ -123,6 +126,28 @@ _MD_FORMATION_TOKENS: frozenset[str] = frozenset(
 )
 
 
+_TRANSITION_STATUS_PRIORITY: dict[str, int] = {
+    "progress_bar": 6,
+    "loading": 5,
+    "connecting": 4,
+    "fade": 3,
+    "input_blocked": 2,
+    "scene_transition": 1,
+    "none": 0,
+}
+
+
+@dataclass(frozen=True)
+class TransitionInfo:
+    """Structured classification of an active UI, scene, or network transition."""
+
+    active: bool = False
+    status: str = "none"
+    reasons: tuple[str, ...] = ()
+    progress: float | None = None
+    label: str = ""
+
+
 @dataclass(frozen=True)
 class UiNodeMatch:
     """Result of resolving `/ui` and `/mirror/state` onto a NavigationGraph node."""
@@ -131,6 +156,8 @@ class UiNodeMatch:
     confidence: float = 1.0
     source: str = ""
     in_transition: bool = False
+    transition_status: str = "none"
+    transition_reasons: tuple[str, ...] = ()
     is_active_run_barrier: bool = False
     matched_signatures: tuple[str, ...] = ()
     active_panels: tuple[str, ...] = ()
@@ -144,29 +171,171 @@ def _norm_token(value: Any) -> str:
     return str(value).strip().upper()
 
 
-def _detect_transition(ui_payload: dict[str, Any]) -> bool:
-    if bool(ui_payload.get("inTransition") or ui_payload.get("in_transition")):
-        return True
+def classify_transition(ui_payload: dict[str, Any] | None) -> TransitionInfo:
+    """Classify active scene loading, network connecting, fade, or input-blocked transitions.
+
+    Safety invariant: NetworkErrorPopup and FatalErrorPopup are NEVER masked as transitions.
+    """
+    if not isinstance(ui_payload, dict):
+        return TransitionInfo()
+
+    if _detect_network_error_popup(ui_payload) or _detect_fatal_error_popup(ui_payload):
+        return TransitionInfo()
+
+    candidates: list[tuple[str, tuple[str, ...]]] = []
+    progress: float | None = None
+    label = ""
+
+    def _add_signal(status: str, *reasons: str) -> None:
+        norm_status = status if status in _TRANSITION_STATUS_PRIORITY and status != "none" else "scene_transition"
+        clean_reasons = tuple(r.strip() for r in reasons if isinstance(r, str) and r.strip())
+        candidates.append((norm_status, clean_reasons or (norm_status,)))
+
     nav = ui_payload.get("nav")
-    if isinstance(nav, dict) and bool(nav.get("inTransition") or nav.get("in_transition")):
-        return True
+    if isinstance(nav, dict):
+        nav_trans = nav.get("transition")
+        if isinstance(nav_trans, dict):
+            raw_label = nav_trans.get("label")
+            if isinstance(raw_label, str) and raw_label.strip():
+                label = raw_label.strip()
+            raw_prog = nav_trans.get("progress")
+            if isinstance(raw_prog, (int, float)) and not isinstance(raw_prog, bool):
+                progress = float(raw_prog)
+            if nav_trans.get("active") is True:
+                raw_status = str(nav_trans.get("status", "") or "").strip().lower()
+                raw_reasons = nav_trans.get("reasons")
+                parsed_reasons = (
+                    tuple(str(r).strip() for r in raw_reasons if isinstance(r, str) and r.strip())
+                    if isinstance(raw_reasons, (list, tuple))
+                    else ()
+                )
+                _add_signal(raw_status, *parsed_reasons)
+
+        if nav.get("isNetworking") is True:
+            _add_signal("connecting", "is_networking")
+        if bool(nav.get("inputBlocked") or nav.get("input_blocked")):
+            _add_signal("input_blocked", "input_blocked")
+        if bool(nav.get("inTransition") or nav.get("in_transition")):
+            _add_signal("scene_transition", "in_transition")
+
+    if bool(ui_payload.get("inputBlocked") or ui_payload.get("input_blocked")):
+        _add_signal("input_blocked", "input_blocked")
+    if bool(ui_payload.get("inTransition") or ui_payload.get("in_transition")):
+        _add_signal("scene_transition", "in_transition")
+
+    scene_low = str(ui_payload.get("scene", "") or "").strip().lower()
+    if "loading" in scene_low:
+        _add_signal("loading", "loading_scene")
+
     for fade_key in ("FadeEffect", "fadeEffect", "fade_effect"):
         fade = ui_payload.get(fade_key)
         if isinstance(fade, bool) and fade:
-            return True
-        if isinstance(fade, dict) and bool(fade.get("active") or fade.get("isFading") or fade.get("isOpened")):
-            return True
+            _add_signal("fade", "fade_effect")
+        elif isinstance(fade, dict) and bool(fade.get("active") or fade.get("isFading") or fade.get("isOpened")):
+            _add_signal("fade", "fade_effect")
+
     raw_panels = ui_payload.get("activePanels", ())
     if isinstance(raw_panels, list):
         for panel in raw_panels:
-            if not isinstance(panel, dict):
-                continue
-            if panel.get("isOpened", True) is False:
+            if not isinstance(panel, dict) or panel.get("isOpened", True) is False:
                 continue
             type_name = str(panel.get("typeName", "") or "").strip()
-            if type_name in ("FadeEffectUIPanel", "FadeEffect"):
-                return True
-    return False
+            panel_path = str(panel.get("path", "") or "").strip()
+            comb = f"{type_name} {panel_path}".lower()
+            panel_prog = panel.get("progress")
+            has_panel_prog = isinstance(panel_prog, (int, float)) and not isinstance(panel_prog, bool)
+            if has_panel_prog and progress is None:
+                progress = float(panel_prog)
+
+            if any(tok in comb for tok in ("addressablepopup", "updatemoviescreen", "datadownloadpopupui")):
+                _add_signal("progress_bar", type_name or "progress_bar")
+            elif "loadingscenemanager" in comb:
+                _add_signal("progress_bar" if has_panel_prog else "loading", type_name or "LoadingSceneManager")
+            elif type_name in ("FadeEffectUIPanel", "FadeEffect", "BlackFadePanelUI") or "blackfadepanelui" in comb:
+                _add_signal("fade", type_name or "fade")
+            elif type_name == "UniTaskFadeEffectUIPanel" and bool(panel.get("isFading") or panel.get("active")):
+                _add_signal("fade", "UniTaskFadeEffectUIPanel")
+
+    if not candidates:
+        return TransitionInfo()
+
+    best_status = max(
+        (status for status, _ in candidates),
+        key=lambda status: _TRANSITION_STATUS_PRIORITY.get(status, 0),
+    )
+    ordered_reasons: list[str] = []
+    seen_reasons: set[str] = set()
+    for _, reasons in sorted(
+        candidates,
+        key=lambda item: -_TRANSITION_STATUS_PRIORITY.get(item[0], 0),
+    ):
+        for reason in reasons:
+            if reason not in seen_reasons:
+                seen_reasons.add(reason)
+                ordered_reasons.append(reason)
+
+    return TransitionInfo(
+        active=True,
+        status=best_status,
+        reasons=tuple(ordered_reasons),
+        progress=progress,
+        label=label,
+    )
+
+
+def _detect_transition(ui_payload: dict[str, Any]) -> bool:
+    return classify_transition(ui_payload).active
+
+
+def wait_until_not_transitioning(
+    client: Any,
+    logger: Any = None,
+    max_polls: int = 10,
+    poll_interval: float = 0.2,
+    stop_check: Callable[[], bool] | None = None,
+    on_status: Callable[[str], None] | None = None,
+) -> dict[str, Any] | None:
+    """Poll `client.get_ui()` until transition/busy state clears or `max_polls` is reached."""
+    if not hasattr(client, "get_ui"):
+        return None
+
+    polls = max(1, int(max_polls))
+    interval = max(0.0, float(poll_interval))
+    last_ui: dict[str, Any] | None = None
+    logged_status: str | None = None
+
+    for attempt in range(polls):
+        if stop_check is not None and stop_check():
+            return None
+        try:
+            ui = client.get_ui()
+        except BridgeBusyError:
+            if on_status is not None:
+                on_status("TRANSITION · CONNECTING")
+            if logger is not None and logged_status != "connecting":
+                logged_status = "connecting"
+                logger.info("Nav", "Bridge busy during transition; waiting...")
+            if attempt + 1 < polls and interval > 0.0:
+                time.sleep(interval)
+            continue
+
+        if not isinstance(ui, dict):
+            return None
+
+        last_ui = ui
+        t_info = classify_transition(ui)
+        if not t_info.active:
+            return ui
+
+        if on_status is not None:
+            on_status(f"TRANSITION · {t_info.status.upper()}")
+        if logger is not None and logged_status != t_info.status:
+            logged_status = t_info.status
+            logger.info("Nav", f"Transition in progress ({t_info.status}); waiting...")
+        if attempt + 1 < polls and interval > 0.0:
+            time.sleep(interval)
+
+    return last_ui
 
 
 def _extract_opened_panels_and_popups(
@@ -612,28 +781,21 @@ def resolve_ui_graph(
             return True
         return graph is not None and graph.is_active_run_barrier(node_name)
 
-    if _detect_transition(payload):
+    t_info = classify_transition(payload)
+    if t_info.active:
         return UiNodeMatch(
-            node="Transition",
+            node="Loading" if t_info.status in ("loading", "progress_bar") else "Transition",
             confidence=1.0,
-            source="transition",
+            source=f"transition:{t_info.status}",
             in_transition=True,
+            transition_status=t_info.status,
+            transition_reasons=t_info.reasons,
             is_active_run_barrier=False,
             active_panels=tuple(panel_labels),
             active_popups=tuple(popup_labels),
         )
 
     scene_name = str(payload.get("scene", "") or "").strip()
-    if scene_name.lower() == "loadingscene":
-        return UiNodeMatch(
-            node="Loading",
-            confidence=1.0,
-            source="scene",
-            in_transition=True,
-            is_active_run_barrier=False,
-            active_panels=tuple(panel_labels),
-            active_popups=tuple(popup_labels),
-        )
 
     # 1. Popup precedence (NetworkErrorPopup auto-retries; FatalErrorPopup pauses safely without Quit)
     if _detect_network_error_popup(payload):

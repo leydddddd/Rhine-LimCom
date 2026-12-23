@@ -423,3 +423,94 @@ def test_auto_claim_with_live_nested_account_service_schema() -> None:
     assert res_red_dot["ok"] is True
     assert res_red_dot["claimed"] == ["bp_missions", "bp_rewards", "mail"]
     assert set(res_red_dot["skipped"]) == {"attendance", "md_achievements"}
+
+
+def test_sibling_runners_wait_through_transition_and_bridge_busy() -> None:
+    from limbud_assist.bridge.client import BridgeBusyError
+
+    logger = AssistLogger()
+
+    class TransitioningMainClient(FakeMainClient):
+        def __init__(self, ui_seq: list[dict[str, Any] | Exception], **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            self._ui_seq = list(ui_seq)
+            self.health_calls = 0
+
+        def assert_actk_safe(self, health: dict[str, Any] | None = None) -> dict[str, Any]:
+            self.health_calls += 1
+            if self.health_calls == 1:
+                raise BridgeBusyError("GET /health timed out")
+            return super().assert_actk_safe(health)
+
+        def get_ui(self) -> dict[str, Any]:
+            nxt = self._ui_seq.pop(0) if len(self._ui_seq) > 1 else self._ui_seq[0]
+            if isinstance(nxt, Exception):
+                raise nxt
+            return dict(nxt)
+
+    # 1. EnkephalinRunner waits out BridgeBusyError and fade transition before converting
+    enk_client = TransitioningMainClient(
+        ui_seq=[
+            {"scene": "MainUIScene", "nav": {"inTransition": True}},
+            BridgeBusyError("503"),
+            {"scene": "MainUIScene", "nav": {"inTransition": False}, "buttons": []},
+        ],
+        account={"stamina": 40, "modules": 5},
+    )
+    enk_res = EnkephalinRunner(EnkephalinConfig(convert_modules=True), enk_client, logger, poll_interval_sec=0.0).run()
+    assert enk_res["ok"] is True
+    assert enk_res["modules_converted"] == 2
+
+    # 2. AutoClaimRunner waits out transition + BridgeBusyError before clicking
+    claim_client = TransitioningMainClient(
+        ui_seq=[
+            {"scene": "MainUIScene", "nav": {"isNetworking": True}},
+            {"scene": "MainUIScene", "nav": {"isNetworking": False}},
+        ],
+        account={"claimableMailCount": 1, "achievementRedDot": False},
+    )
+    claim_res = AutoClaimRunner(
+        AutoClaimConfig(bp_missions=False, bp_rewards=False, mail=True, attendance=False, md_achievements=False),
+        claim_client,
+        logger,
+        poll_interval_sec=0.0,
+    ).run()
+    assert claim_res["ok"] is True
+    assert claim_res["claimed"] == ["mail"]
+
+    # 3. MirrorAchievementClaimer waits out transition before claiming
+    ach_client = TransitioningMainClient(
+        ui_seq=[
+            {"activePanels": [{"kind": "UIPanel", "typeName": "DataDownloadPopupUI", "isOpened": True}]},
+            {
+                "scene": "MainUIScene",
+                "buttons": [{"path": "MirrordungeonAchievementUIPopup/_claimRewardBtn", "text": "Claim All"}],
+            },
+        ],
+        account={"achievementRedDot": True},
+    )
+    ach_res = MirrorAchievementClaimer(ach_client, logger, poll_interval_sec=0.0).run()
+    assert ach_res["ok"] is True
+    assert ach_res["claimed"] is True
+
+    # 4. DailyRoutineRunner waits through transition in _navigate_to and BridgeBusyError in assert_actk_safe
+    daily_client = TransitioningMainClient(
+        ui_seq=[
+            {"scene": "LoadingScene"},
+            {"scene": "MainUIScene", "nav": {"openPanels": ["CHAPTERSELECTIONUIPANEL"]}},
+            {"scene": "MainUIScene", "nav": {"openPanels": ["MAINLOBBYUIPANEL"]}},
+        ],
+        account={"stamina": 40, "modules": 5, "claimableMailCount": 0, "achievementRedDot": False},
+    )
+    statuses: list[str] = []
+    cfg = AppConfig(
+        enkephalin=EnkephalinConfig(convert_modules=True),
+        auto_claim=AutoClaimConfig(bp_missions=False, bp_rewards=False, mail=False, attendance=False, md_achievements=False),
+        daily=DailyRoutineConfig(run_enkephalin=True, run_luxcavation=False, run_mirror=False, run_auto_claim=False),
+    )
+    daily_code = DailyRoutineRunner(
+        cfg, daily_client, MasterDB(), logger, on_status=statuses.append, poll_interval_sec=0.0
+    ).run()
+    assert daily_code == 0
+    assert "TRANSITION · LOADING" in statuses
+    assert ("[Button]Back", "Back") in daily_client.clicks

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import time
 from typing import Any
 
-from limbud_assist.bridge.client import BridgeError, SpeedHackTrippedError
+from limbud_assist.bridge.client import BridgeBusyError, BridgeError, SpeedHackTrippedError
 from limbud_assist.config import EnkephalinConfig
 from limbud_assist.logging_setup import AssistLogger
+from limbud_assist.nav.ui_graph import wait_until_not_transitioning
 
 _ENKEPHALIN_PER_MODULE = 20
 _HARD_LUNACY_DAILY_CAP = 3
@@ -34,12 +36,73 @@ def _extract_int(payload: dict[str, Any], *keys: str, default: int = 0) -> int:
 class EnkephalinRunner:
     """Converts Enkephalin to Modules with strict Lunacy and Enkephalin Box guardrails."""
 
-    def __init__(self, cfg: EnkephalinConfig, client: Any, logger: AssistLogger) -> None:
+    def __init__(
+        self,
+        cfg: EnkephalinConfig,
+        client: Any,
+        logger: AssistLogger,
+        poll_interval_sec: float = 0.2,
+    ) -> None:
         self.cfg = cfg
         self.client = client
         self.logger = logger
+        self.poll_interval_sec = max(0.0, float(poll_interval_sec))
 
-    def _convert_stamina(self, stamina: int, already_converted: int) -> int:
+    def _assert_actk_safe_with_wait(self, stop_check: Callable[[], bool] | None = None) -> None:
+        for attempt in range(5):
+            if stop_check is not None and stop_check():
+                return
+            try:
+                self.client.assert_actk_safe()
+                return
+            except BridgeBusyError:
+                if attempt >= 4:
+                    raise
+                if self.poll_interval_sec > 0.0:
+                    time.sleep(self.poll_interval_sec)
+
+    def _get_account_with_wait(self, stop_check: Callable[[], bool] | None = None) -> dict[str, Any]:
+        for attempt in range(5):
+            if stop_check is not None and stop_check():
+                return {}
+            try:
+                return self.client.get_account()
+            except BridgeBusyError:
+                if attempt >= 4:
+                    raise
+                if self.poll_interval_sec > 0.0:
+                    time.sleep(self.poll_interval_sec)
+        return {}
+
+    def _click_button_after_transition(
+        self,
+        path: str,
+        text: str,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        wait_until_not_transitioning(
+            self.client,
+            self.logger,
+            max_polls=10,
+            poll_interval=self.poll_interval_sec,
+            stop_check=stop_check,
+        )
+        for attempt in range(3):
+            try:
+                return self.client.click_button(path=path, text=text)
+            except BridgeBusyError:
+                if attempt >= 2:
+                    raise
+                if self.poll_interval_sec > 0.0:
+                    time.sleep(self.poll_interval_sec)
+        return {}
+
+    def _convert_stamina(
+        self,
+        stamina: int,
+        already_converted: int,
+        stop_check: Callable[[], bool] | None = None,
+    ) -> int:
         reserve = max(0, self.cfg.reserve_enkephalin)
         convertible = max(0, (stamina - reserve) // _ENKEPHALIN_PER_MODULE)
         if self.cfg.max_modules_per_run > 0:
@@ -51,7 +114,13 @@ class EnkephalinRunner:
         open_path = "MainUIScene/EnkephalinBar/_btnModule"
         if hasattr(self.client, "get_ui"):
             try:
-                ui = self.client.get_ui()
+                ui = wait_until_not_transitioning(
+                    self.client,
+                    self.logger,
+                    max_polls=10,
+                    poll_interval=self.poll_interval_sec,
+                    stop_check=stop_check,
+                )
             except BridgeError:
                 ui = None
             if isinstance(ui, dict):
@@ -63,18 +132,21 @@ class EnkephalinRunner:
                         open_path = bpath
                         break
 
-        self.client.click_button(
-            path=open_path,
-            text="PurchaseEnkephalinModulePopup",
+        self._click_button_after_transition(
+            open_path,
+            "PurchaseEnkephalinModulePopup",
+            stop_check=stop_check,
         )
         for _ in range(convertible - 1):
-            self.client.click_button(
-                path="PurchaseEnkephalinModulePopup/_btnPlus",
-                text="+",
+            self._click_button_after_transition(
+                "PurchaseEnkephalinModulePopup/_btnPlus",
+                "+",
+                stop_check=stop_check,
             )
-        self.client.click_button(
-            path="PurchaseEnkephalinModulePopup/_btnConfirm",
-            text="Confirm",
+        self._click_button_after_transition(
+            "PurchaseEnkephalinModulePopup/_btnConfirm",
+            "Confirm",
+            stop_check=stop_check,
         )
         self.logger.info("Main", f"Converted {convertible * _ENKEPHALIN_PER_MODULE} Enkephalin -> {convertible} module(s).")
         return convertible
@@ -96,8 +168,8 @@ class EnkephalinRunner:
                     "reason": "stopped",
                 }
 
-            self.client.assert_actk_safe()
-            account = self.client.get_account()
+            self._assert_actk_safe_with_wait(stop_check)
+            account = self._get_account_with_wait(stop_check)
             stamina = _extract_int(account, "stamina", "enkephalin", "currentStamina", "current_stamina", default=0)
             modules = _extract_int(account, "modules", "enkephalinModules", "enkephalin_modules", "moduleCount", default=0)
             boxes = _extract_int(account, "boxes", "enkephalinBoxes", "enkephalin_boxes", "boxCount", default=0)
@@ -112,7 +184,7 @@ class EnkephalinRunner:
 
             # 1. Convert current Enkephalin -> Modules
             if self.cfg.convert_modules:
-                converted_now = self._convert_stamina(stamina, modules_converted)
+                converted_now = self._convert_stamina(stamina, modules_converted, stop_check=stop_check)
                 modules_converted += converted_now
                 modules += converted_now
                 post_convert_stamina = stamina - (converted_now * _ENKEPHALIN_PER_MODULE)
@@ -126,8 +198,8 @@ class EnkephalinRunner:
                 for _ in range(max_to_do):
                     if stop_check is not None and stop_check():
                         break
-                    self.client.assert_actk_safe()
-                    latest_account = self.client.get_account()
+                    self._assert_actk_safe_with_wait(stop_check)
+                    latest_account = self._get_account_with_wait(stop_check)
                     live_refill_count = _extract_int(
                         latest_account,
                         "lunacyRefillCount",
@@ -138,48 +210,53 @@ class EnkephalinRunner:
                     )
                     if live_refill_count >= cap:
                         break
-                    self.client.click_button(
-                        path="MainUIScene/EnkephalinBar/_btnChargeEnkephalin",
-                        text="ChargeEnkephalinByLunacyPanel",
+                    self._click_button_after_transition(
+                        "MainUIScene/EnkephalinBar/_btnChargeEnkephalin",
+                        "ChargeEnkephalinByLunacyPanel",
+                        stop_check=stop_check,
                     )
-                    self.client.click_button(
-                        path="ChargeEnkephalinByLunacyPanel/_btnConfirm",
-                        text="Confirm",
+                    self._click_button_after_transition(
+                        "ChargeEnkephalinByLunacyPanel/_btnConfirm",
+                        "Confirm",
+                        stop_check=stop_check,
                     )
                     lunacy_refills += 1
                     used_refills = max(used_refills + 1, live_refill_count + 1)
                     self.logger.info("Main", f"Performed Lunacy -> Enkephalin refill ({lunacy_refills}/{cap}).")
 
                 if lunacy_refills > 0 and self.cfg.convert_modules:
-                    self.client.assert_actk_safe()
-                    refetched = self.client.get_account()
+                    self._assert_actk_safe_with_wait(stop_check)
+                    refetched = self._get_account_with_wait(stop_check)
                     new_stamina = _extract_int(
                         refetched, "stamina", "enkephalin", "currentStamina", "current_stamina", default=0
                     )
                     if new_stamina > post_convert_stamina:
-                        converted_after = self._convert_stamina(new_stamina, modules_converted)
+                        converted_after = self._convert_stamina(new_stamina, modules_converted, stop_check=stop_check)
                         modules_converted += converted_after
                         modules += converted_after
 
             # 3. Optional Enkephalin Box usage (strictly gated by allow_enkephalin_box is True)
             if self.cfg.allow_enkephalin_box is True and modules < self.cfg.box_min_modules and boxes > 0:
                 if stop_check is None or not stop_check():
-                    self.client.assert_actk_safe()
+                    self._assert_actk_safe_with_wait(stop_check)
                     needed = self.cfg.box_min_modules - modules
                     to_use = min(boxes, needed)
                     if to_use > 0:
-                        self.client.click_button(
-                            path="MainUIScene/EnkephalinBar/_btnUseBox",
-                            text="EnkephalinBoxPopup",
+                        self._click_button_after_transition(
+                            "MainUIScene/EnkephalinBar/_btnUseBox",
+                            "EnkephalinBoxPopup",
+                            stop_check=stop_check,
                         )
                         for _ in range(to_use - 1):
-                            self.client.click_button(
-                                path="EnkephalinBoxPopup/_btnPlus",
-                                text="+",
+                            self._click_button_after_transition(
+                                "EnkephalinBoxPopup/_btnPlus",
+                                "+",
+                                stop_check=stop_check,
                             )
-                        self.client.click_button(
-                            path="EnkephalinBoxPopup/_btnConfirm",
-                            text="Confirm",
+                        self._click_button_after_transition(
+                            "EnkephalinBoxPopup/_btnConfirm",
+                            "Confirm",
+                            stop_check=stop_check,
                         )
                         boxes_used = to_use
                         self.logger.info("Main", f"Used {boxes_used} Enkephalin Box(es) (modules below {self.cfg.box_min_modules}).")

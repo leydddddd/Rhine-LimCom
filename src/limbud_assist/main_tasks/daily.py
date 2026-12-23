@@ -15,7 +15,7 @@ from limbud_assist.masterdb.loader import MasterDB
 from limbud_assist.mirror.runner import MirrorDungeonRunner
 from limbud_assist.nav.graph import NavigationGraph, ResolvedLocation
 from limbud_assist.nav.navigator import NavStatus, ScreenNavigator
-from limbud_assist.nav.ui_graph import resolve_ui_graph
+from limbud_assist.nav.ui_graph import resolve_ui_graph, wait_until_not_transitioning
 
 
 class DailyRoutineRunner:
@@ -56,18 +56,24 @@ class DailyRoutineRunner:
         if not hasattr(self.client, "get_ui"):
             return
         nav = self._get_navigator()
-        for _ in range(max_nav_steps):
+        steps_taken = 0
+        busy_retries = 0
+        while steps_taken < max_nav_steps:
             if self.stop_check is not None and self.stop_check():
                 return
-            try:
-                ui_payload = self.client.get_ui()
-            except BridgeBusyError:
-                if self.poll_interval_sec > 0.0:
-                    time.sleep(self.poll_interval_sec)
-                continue
+            ui_payload = wait_until_not_transitioning(
+                self.client,
+                self.logger,
+                max_polls=10,
+                poll_interval=self.poll_interval_sec,
+                stop_check=self.stop_check,
+                on_status=self._emit_status,
+            )
             if not isinstance(ui_payload, dict):
                 return
             match = resolve_ui_graph(ui_payload, graph=nav.graph)
+            if match.in_transition:
+                return
             if match.node in (target_node, "Unknown") or match.is_active_run_barrier:
                 return
             loc = ResolvedLocation(
@@ -75,6 +81,8 @@ class DailyRoutineRunner:
                 confidence=match.confidence,
                 source=match.source,
                 in_transition=match.in_transition,
+                transition_status=match.transition_status,
+                transition_reasons=match.transition_reasons,
                 is_active_run_barrier=match.is_active_run_barrier,
                 matched_signatures=match.matched_signatures,
                 active_panels=match.active_panels,
@@ -82,7 +90,24 @@ class DailyRoutineRunner:
                 available_edges=nav.graph.outgoing(match.node),
                 details={"bound_buttons": match.bound_buttons},
             )
-            res = nav.step_toward(target_node, location=loc)
+            try:
+                res = nav.step_toward(target_node, location=loc)
+            except BridgeBusyError:
+                busy_retries += 1
+                self._emit_status("TRANSITION · CONNECTING")
+                if busy_retries >= 5:
+                    return
+                if self.poll_interval_sec > 0.0:
+                    time.sleep(self.poll_interval_sec)
+                continue
+            if res.status == NavStatus.WAIT:
+                busy_retries += 1
+                if busy_retries >= 10:
+                    return
+                if self.poll_interval_sec > 0.0:
+                    time.sleep(self.poll_interval_sec)
+                continue
+            steps_taken += 1
             if res.status in (NavStatus.ARRIVED, NavStatus.BLOCKED_IN_ACTIVE_RUN, NavStatus.UNREACHABLE, NavStatus.STUCK):
                 return
             if self.poll_interval_sec > 0.0:
@@ -91,6 +116,20 @@ class DailyRoutineRunner:
     def _emit_status(self, status: str) -> None:
         if self.on_status is not None:
             self.on_status(status)
+
+    def _assert_actk_safe_with_wait(self) -> None:
+        for attempt in range(5):
+            if self.stop_check is not None and self.stop_check():
+                return
+            try:
+                self.client.assert_actk_safe()
+                return
+            except BridgeBusyError:
+                self._emit_status("TRANSITION · CONNECTING")
+                if attempt >= 4:
+                    raise
+                if self.poll_interval_sec > 0.0:
+                    time.sleep(self.poll_interval_sec)
 
     def _check_pause_or_stop(self) -> bool:
         """Wait while paused; return True if stopped."""
@@ -101,10 +140,10 @@ class DailyRoutineRunner:
                 self._emit_status("PAUSED")
                 if self.stop_check is not None and self.stop_check():
                     return True
-                self.client.assert_actk_safe()
+                self._assert_actk_safe_with_wait()
                 if self.poll_interval_sec > 0.0:
                     time.sleep(self.poll_interval_sec)
-        self.client.assert_actk_safe()
+        self._assert_actk_safe_with_wait()
         return self.stop_check is not None and bool(self.stop_check())
 
     def run(self) -> int:
@@ -118,9 +157,12 @@ class DailyRoutineRunner:
                 self._emit_status("DAILY · ENKEPHALIN")
                 self.logger.info("Main", "Daily Routine Stage 1: Enkephalin Exchange.")
                 self._navigate_to("Lobby")
-                res = EnkephalinRunner(self.cfg.enkephalin, self.client, self.logger).run(
-                    stop_check=self.stop_check
-                )
+                res = EnkephalinRunner(
+                    self.cfg.enkephalin,
+                    self.client,
+                    self.logger,
+                    poll_interval_sec=self.poll_interval_sec,
+                ).run(stop_check=self.stop_check)
                 if not res.get("ok", False):
                     return 1
 
@@ -163,9 +205,12 @@ class DailyRoutineRunner:
                 self._emit_status("DAILY · AUTO CLAIM")
                 self.logger.info("Main", "Daily Routine Stage 4: Auto Claim Rewards.")
                 self._navigate_to("Lobby")
-                claim_res = AutoClaimRunner(self.cfg.auto_claim, self.client, self.logger).run(
-                    stop_check=self.stop_check
-                )
+                claim_res = AutoClaimRunner(
+                    self.cfg.auto_claim,
+                    self.client,
+                    self.logger,
+                    poll_interval_sec=self.poll_interval_sec,
+                ).run(stop_check=self.stop_check)
                 if not claim_res.get("ok", False):
                     return 1
 

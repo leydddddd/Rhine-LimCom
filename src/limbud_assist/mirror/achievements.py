@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import time
 from typing import Any
 
-from limbud_assist.bridge.client import BridgeError, SpeedHackTrippedError
+from limbud_assist.bridge.client import BridgeBusyError, BridgeError, SpeedHackTrippedError
 from limbud_assist.logging_setup import AssistLogger
+from limbud_assist.nav.ui_graph import wait_until_not_transitioning
 
 FORBIDDEN_ACHIEVEMENT_BUTTON = "btn_purchaseLevel"
 
@@ -60,26 +62,56 @@ def _find_ui_buttons(ui_snapshot: dict[str, Any], *, keywords: tuple[str, ...]) 
 class MirrorAchievementClaimer:
     """Claims pending Mirror Dungeon Achievement rewards without ever spending Lunacy."""
 
-    def __init__(self, client: Any, logger: AssistLogger) -> None:
+    def __init__(self, client: Any, logger: AssistLogger, poll_interval_sec: float = 0.2) -> None:
         self.client = client
         self.logger = logger
+        self.poll_interval_sec = max(0.0, float(poll_interval_sec))
+
+    def _assert_actk_safe_with_wait(self, stop_check: Callable[[], bool] | None = None) -> None:
+        for attempt in range(5):
+            if stop_check is not None and stop_check():
+                return
+            try:
+                self.client.assert_actk_safe()
+                return
+            except BridgeBusyError:
+                if attempt >= 4:
+                    raise
+                if self.poll_interval_sec > 0.0:
+                    time.sleep(self.poll_interval_sec)
 
     def _safe_click_button(self, path: str = "", text: str = "") -> dict[str, Any]:
         if _is_forbidden_button(path, text):
             self.logger.error("MD", f"Blocked forbidden achievement button click: path={path!r}, text={text!r}")
             raise ValueError(f"Refused forbidden button: {FORBIDDEN_ACHIEVEMENT_BUTTON}")
-        return self.client.click_button(path=path, text=text)
+        for attempt in range(3):
+            try:
+                return self.client.click_button(path=path, text=text)
+            except BridgeBusyError:
+                if attempt >= 2:
+                    raise
+                if self.poll_interval_sec > 0.0:
+                    time.sleep(self.poll_interval_sec)
+        return {}
 
     def _has_pending_rewards(self) -> bool:
-        account = self.client.get_account()
-        flag = _extract_red_dot(account)
-        if flag is not None:
-            return flag
-        if hasattr(self.client, "get_mirror_state"):
-            mirror = self.client.get_mirror_state()
-            mirror_flag = _extract_red_dot(mirror)
-            if mirror_flag is not None:
-                return mirror_flag
+        for attempt in range(5):
+            try:
+                account = self.client.get_account()
+                flag = _extract_red_dot(account)
+                if flag is not None:
+                    return flag
+                if hasattr(self.client, "get_mirror_state"):
+                    mirror = self.client.get_mirror_state()
+                    mirror_flag = _extract_red_dot(mirror)
+                    if mirror_flag is not None:
+                        return mirror_flag
+                return False
+            except BridgeBusyError:
+                if attempt >= 4:
+                    raise
+                if self.poll_interval_sec > 0.0:
+                    time.sleep(self.poll_interval_sec)
         return False
 
     def run(self, stop_check: Callable[[], bool] | None = None) -> dict[str, Any]:
@@ -88,7 +120,7 @@ class MirrorAchievementClaimer:
             if stop_check is not None and stop_check():
                 return {"ok": True, "claimed": False, "skipped": True, "reason": "stopped"}
 
-            self.client.assert_actk_safe()
+            self._assert_actk_safe_with_wait(stop_check)
             if not self._has_pending_rewards():
                 self.logger.info("MD", "No Mirror Dungeon achievement rewards pending; skipping.")
                 return {"ok": True, "claimed": False, "skipped": True}
@@ -96,7 +128,13 @@ class MirrorAchievementClaimer:
             clicks = 0
             self.logger.info("MD", "Achievement red-dot active; claiming Mirror Dungeon rewards.")
 
-            initial_ui = self.client.get_ui() if hasattr(self.client, "get_ui") else None
+            initial_ui = wait_until_not_transitioning(
+                self.client,
+                self.logger,
+                max_polls=10,
+                poll_interval=self.poll_interval_sec,
+                stop_check=stop_check,
+            )
             open_path = "MirrorDungeonEntranceScrollUIPanel/_achievementBtn"
             if isinstance(initial_ui, dict):
                 ach_btns = _find_ui_buttons(
@@ -115,7 +153,14 @@ class MirrorAchievementClaimer:
 
             if stop_check is not None and stop_check():
                 return {"ok": True, "claimed": False, "skipped": True, "reason": "stopped"}
-            self.client.assert_actk_safe()
+            self._assert_actk_safe_with_wait(stop_check)
+            wait_until_not_transitioning(
+                self.client,
+                self.logger,
+                max_polls=10,
+                poll_interval=self.poll_interval_sec,
+                stop_check=stop_check,
+            )
 
             # 2. Switch to Reward Page via _rewardPageBtn
             self._safe_click_button(
@@ -127,7 +172,13 @@ class MirrorAchievementClaimer:
             # 3. Inspect UI for claimable buttons (strictly ignoring btn_purchaseLevel) or click Claim All
             claimed_via_ui = False
             if hasattr(self.client, "get_ui"):
-                ui = self.client.get_ui()
+                ui = wait_until_not_transitioning(
+                    self.client,
+                    self.logger,
+                    max_polls=10,
+                    poll_interval=self.poll_interval_sec,
+                    stop_check=stop_check,
+                )
                 if isinstance(ui, dict):
                     claim_btns = _find_ui_buttons(ui, keywords=("claim", "rewardall", "_claim"))
                     for btn in claim_btns:
@@ -143,6 +194,13 @@ class MirrorAchievementClaimer:
                 clicks += 1
 
             # 4. Dismiss reward modal and close popup
+            wait_until_not_transitioning(
+                self.client,
+                self.logger,
+                max_polls=10,
+                poll_interval=self.poll_interval_sec,
+                stop_check=stop_check,
+            )
             self._safe_click_button(
                 path="MirrordungeonAchievementUIPopup/RewardModal/_confirmBtn",
                 text="Confirm",
@@ -150,7 +208,13 @@ class MirrorAchievementClaimer:
             clicks += 1
             close_path = "MirrordungeonAchievementUIPopup/_closeBtn"
             if hasattr(self.client, "get_ui"):
-                close_ui = self.client.get_ui()
+                close_ui = wait_until_not_transitioning(
+                    self.client,
+                    self.logger,
+                    max_polls=10,
+                    poll_interval=self.poll_interval_sec,
+                    stop_check=stop_check,
+                )
                 if isinstance(close_ui, dict):
                     back_btns = _find_ui_buttons(
                         close_ui,
