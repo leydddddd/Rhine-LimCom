@@ -14,15 +14,15 @@
 ---
 
 ### Features
-- **One-Click Daily Routine**: Runs enabled daily tasks in order—Enkephalin conversion to Modules (with Lunacy refill defaulting to `0` and Enkephalin Box spending disabled by default), Mailbox, Battle Pass, and Mirror Dungeon Achievement claims (with a hard safety lock against Lunacy level purchases). Stops cleanly whenever you press the stop hotkey.
-- **Standalone Auto Battle**: Automates combat on any stage you navigate to manually (Story, Luxcavation, Refraction Railway, Events, or Mirror Dungeon) in **Continuous Watch (Standby)** or **Single Battle** mode. Choose **Static Clash Selection** (`Win Rate` / `Damage`) or **Smart Battle** with Clash Guard (`Defend Hopeless` / `Pause on Fatal`), Awakening E.G.O policy (`Boss Turn-1` / `Clash Rescue` / `Both`), solo-only Round-1 defense, in-battle Abnormality choice handling, and result auto-confirmation.
-- **Mirror Dungeon Automation (Normal / Hard, Floors 3 & 5)**: Runs automated backward-DP floor routing (`Events & Shops`, `Balanced`, `Combat Heavy`, or `Custom` weights) with automatic low-HP Heal/Shop overrides, pre-battle **Team Formation** reading each stage's dynamic `Total Participant` cap (`5/5`–`12/12`) and deploying available Sinners in your exact `1st–12th` priority order, Season 5 Rest Stop Shop strategy (Heal/Revive, Buy with cost reserve, Normal & Keyword Refreshes, Enhance, and Fixed-Recipe / Keyword Fusion), and Choice Event / E.G.O Gift policies.
-- **Battle Log Validation, Tuning & Runtime Features**: Monitor-only by default, with a 7-invariant telemetry consistency validator, fail-closed tuning controls, offline dry-run preview, live diagnostics inspector, and flag-gated runtime adjustments (`Battle Speed`, `One-Shot Enemies`, `Clash Dominance`) consolidated in the **Battle** tab.
-- **Custom Game Speed (`1.0x` – `10.0x`) & Safety Guards**: Speed up menus and battle replays over local loopback (`http://127.0.0.1:8767`) with read-only `dry_run` mode and continuous integrity-monitor safety checks.
+- **Daily Routine** — Runs your enabled daily tasks in order and stops safely when you press the stop hotkey.
+- **Auto Battle** — Battles any stage you choose with configurable clash, E.G.O, and result handling.
+- **Mirror Dungeon** — Automates Normal and Hard runs with route, team, shop, and event choices.
+- **Battle Tools** — Checks battle logs and provides diagnostics and optional gameplay tuning.
+- **Game Speed** — Speeds up menus and battles with built-in safety checks.
 
 ### Direct Bridge & Transition-Aware Navigation
-- **Zero-BepInEx On-Demand Attachment**: Attaches to *Limbus Company* via `RhinesseLoader` (`RhinesseInjector.dll`, `RhinesseCore.dll`, `LimbudNative.dll`) with zero files written into the Steam game directory, plus optional legacy BepInEx cleanup in Settings.
-- **Transition-Aware Screen & Roster Sync**: Syncs saved teams and `1st–12th` deployment orders directly from the live game in one click, while classifying loading screens, progress bars, connecting overlays, fades, and input blockers so UI and dungeon transitions stay synchronized.
+- **Native Bridge** — Connects to the game without installing BepInEx or changing the game folder.
+- **Screen & Roster Sync** — Keeps teams, deployment order, and menus synchronized with the live game.
 
 ---
 
