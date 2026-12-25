@@ -40,8 +40,8 @@
 **Requirements:** Windows 10 / 11 (64-bit) and Python `3.14+`
 
 ```powershell
-git clone https://github.com/leydddddd/LimbudAssist.git
-cd LimbudAssist
+git clone https://github.com/leydddddd/Rhine-LimCom.git
+cd Rhine-LimCom
 
 pip install --no-deps --no-build-isolation -e .
 
