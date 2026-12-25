@@ -17,7 +17,7 @@
 - **Daily Routine** — Runs your enabled daily tasks in order and stops safely when you press the stop hotkey.
 - **Auto Battle** — Battles any stage you choose with configurable clash, E.G.O, and result handling.
 - **Mirror Dungeon** — Automates Normal and Hard runs with route, team, shop, and event choices.
-- **Battle Tools** — Checks battle logs and provides diagnostics and optional gameplay tuning.
+- **Battle Tools** — Checks battle logs and provides diagnostics and optional gameplay tuning: one-shot kill, recover hp, god mode.
 - **Game Speed** — Speeds up menus and battles with built-in safety checks.
 
 ### Direct Bridge & Transition-Aware Navigation
@@ -28,8 +28,7 @@
 
 ## Screenshots
 
-<!-- Add an updated desktop screenshot of RhineLimCom here once captured from a live Windows session. -->
-*Desktop UI preview coming soon (Limbus Yellow / Red / Black tactical glass theme across Main, Battle, Mirror Dungeon, and Settings tabs).*
+<img width="1225" height="775" alt="image" src="https://github.com/user-attachments/assets/b0eb09c4-88b5-4264-9d36-703fabc1dc83" />
 
 ---
 
