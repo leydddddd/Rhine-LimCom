@@ -9,7 +9,11 @@ from typing import Any
 
 import yaml
 
-from limbud_assist.battle_log.registry import TRANSFORM_REGISTRY
+from limbud_assist.battle_log.registry import (
+    DAMAGE_FACTOR_MAX,
+    DAMAGE_FACTOR_MIN,
+    TRANSFORM_REGISTRY,
+)
 from limbud_assist.battle_log.validator import ValidationConfig
 
 VALID_EXECUTION_MODES = ("direct_bridge", "dry_run")
@@ -21,6 +25,12 @@ VALID_DIFFICULTIES = ("normal", "hard")
 VALID_WEEKLY_BONUS_MODES = ("auto", "single", "none")
 VALID_FLOOR5_EVENT_MODES = ("prefer", "neutral", "avoid")
 VALID_COMBAT_AUTO_MODES = ("win_rate", "damage")
+VALID_BATTLE_STRATEGIES = ("static", "smart")
+VALID_BATTLE_WATCH_MODES = ("continuous", "single")
+VALID_DEPLOY_MODES = ("auto", "fixed")
+
+DAMAGE_FACTOR_WARN_LOW: float = 0.75
+DAMAGE_FACTOR_WARN_HIGH: float = 2.0
 VALID_ARCHETYPES = (
     "Burn",
     "Bleed",
@@ -127,11 +137,38 @@ class TeamProfile:
     enabled: bool = True
     primary_archetype: str = "Burn"
     secondary_archetype: str = ""
+    deploy_mode: str = "auto"
     deploy_count: int = 6
     sinner_order: list[int] = field(default_factory=list)
     combat_auto_mode: str = "win_rate"
     round1_defense_for_solo: bool = False
     re_formation_each_floor: bool = False
+
+
+@dataclass
+class BattleConfig:
+    strategy: str = "smart"
+    combat_auto_mode: str = "win_rate"
+    clash_guard: str = "off"
+    ego_policy: str = "off"
+    round1_defense_for_solo: bool = False
+    handle_abnormality_events: bool = True
+    avoid_white_gossypium: bool = True
+    auto_confirm_result: bool = True
+    watch_mode: str = "continuous"
+    apply_time_scale: bool = True
+
+
+@dataclass
+class BattleRuntimeConfig:
+    battle_skip_enabled: bool = False
+    battle_skip_time_scale: float = 1.5
+    instant_kill_enabled: bool = False
+    instant_kill_enemies_only: bool = True
+    instant_kill_respect_immortal: bool = True
+    clash_dominance_enabled: bool = False
+    clash_dominance_min_margin: int = 3
+    clash_dominance_max_power: int = 99
 
 
 @dataclass
@@ -148,6 +185,7 @@ class MirrorConfig:
     clash_guard: str = "off"
     ego_policy: str = "off"
     avoid_white_gossypium: bool = True
+    use_shared_battle_config: bool = False
     use_starlight_buffs: bool = True
     start_buff_priority: list[str] = field(default_factory=list)
     observe_gift_ids: list[int] = field(default_factory=list)
@@ -212,7 +250,10 @@ class BattleLogConfig:
         self.enabled_transforms = list(self.enabled_transforms)
 
         self.damage_factor = _validate_finite_float(
-            self.damage_factor, "damage_factor", min_value=1.0, max_value=2.0
+            self.damage_factor,
+            "damage_factor",
+            min_value=DAMAGE_FACTOR_MIN,
+            max_value=DAMAGE_FACTOR_MAX,
         )
         vcfg = ValidationConfig()
         _validate_strict_int_range(
@@ -226,6 +267,40 @@ class BattleLogConfig:
         )
 
 
+def evaluate_battle_log_config_warnings(
+    cfg: BattleLogConfig,
+    vcfg: ValidationConfig | None = None,
+) -> list[str]:
+    """Return plain-language WARN messages for accepted but extreme BattleLogConfig values."""
+    thresholds = ValidationConfig() if vcfg is None else vcfg
+    warnings: list[str] = []
+
+    if cfg.damage_factor < DAMAGE_FACTOR_WARN_LOW:
+        warnings.append(
+            f"damage_factor={cfg.damage_factor} is below recommended threshold "
+            f"{DAMAGE_FACTOR_WARN_LOW} (hard range [{DAMAGE_FACTOR_MIN}, {DAMAGE_FACTOR_MAX}])"
+        )
+    elif cfg.damage_factor > DAMAGE_FACTOR_WARN_HIGH:
+        warnings.append(
+            f"damage_factor={cfg.damage_factor} is above recommended threshold "
+            f"{DAMAGE_FACTOR_WARN_HIGH} (hard range [{DAMAGE_FACTOR_MIN}, {DAMAGE_FACTOR_MAX}])"
+        )
+
+    if abs(cfg.defense_hp_delta) > thresholds.warn_single_hit_damage:
+        warnings.append(
+            f"defense_hp_delta={cfg.defense_hp_delta} exceeds recommended |delta| <= "
+            f"{thresholds.warn_single_hit_damage} (hard limit +/-{thresholds.max_single_hit_damage})"
+        )
+
+    if abs(cfg.defense_mp_delta) > thresholds.warn_mp_delta_per_round:
+        warnings.append(
+            f"defense_mp_delta={cfg.defense_mp_delta} exceeds recommended |delta| <= "
+            f"{thresholds.warn_mp_delta_per_round} (hard limit +/-{thresholds.max_mp_delta_per_round})"
+        )
+
+    return warnings
+
+
 @dataclass
 class AppConfig:
     bridge: BridgeConfig = field(default_factory=BridgeConfig)
@@ -233,6 +308,8 @@ class AppConfig:
     auto_claim: AutoClaimConfig = field(default_factory=AutoClaimConfig)
     daily: DailyRoutineConfig = field(default_factory=DailyRoutineConfig)
     mirror: MirrorConfig = field(default_factory=MirrorConfig)
+    battle: BattleConfig = field(default_factory=BattleConfig)
+    battle_runtime: BattleRuntimeConfig = field(default_factory=BattleRuntimeConfig)
     battle_log: BattleLogConfig = field(default_factory=BattleLogConfig)
 
 
@@ -401,17 +478,65 @@ def _sanitize_team(raw: dict[str, Any], index: int) -> TeamProfile:
     secondary = raw.get("secondary_archetype")
     if not isinstance(secondary, str) or (secondary != "" and secondary not in VALID_ARCHETYPES):
         secondary = defaults.secondary_archetype
+    unique_sinners = list(
+        dict.fromkeys(_safe_int_list(raw.get("sinner_order"), min_value=1, max_value=12))
+    )
     return TeamProfile(
         formation_id=_safe_int(raw.get("formation_id"), index + 1, min_value=0),
         name=_safe_str(raw.get("name"), f"Team #{index + 1}", allow_empty=False),
         enabled=_safe_bool(raw.get("enabled"), defaults.enabled),
         primary_archetype=_safe_enum(raw.get("primary_archetype"), VALID_ARCHETYPES, defaults.primary_archetype),
         secondary_archetype=secondary,
+        deploy_mode=_safe_enum(raw.get("deploy_mode"), VALID_DEPLOY_MODES, defaults.deploy_mode),
         deploy_count=_safe_int(raw.get("deploy_count"), defaults.deploy_count, min_value=1, max_value=12),
-        sinner_order=_safe_int_list(raw.get("sinner_order"), min_value=1, max_value=12),
+        sinner_order=unique_sinners,
         combat_auto_mode=_safe_enum(raw.get("combat_auto_mode"), VALID_COMBAT_AUTO_MODES, defaults.combat_auto_mode),
         round1_defense_for_solo=_safe_bool(raw.get("round1_defense_for_solo"), defaults.round1_defense_for_solo),
         re_formation_each_floor=_safe_bool(raw.get("re_formation_each_floor"), defaults.re_formation_each_floor),
+    )
+
+
+def _sanitize_battle(raw: dict[str, Any]) -> BattleConfig:
+    defaults = BattleConfig()
+    return BattleConfig(
+        strategy=_safe_enum(raw.get("strategy"), VALID_BATTLE_STRATEGIES, defaults.strategy),
+        combat_auto_mode=_safe_enum(raw.get("combat_auto_mode"), VALID_COMBAT_AUTO_MODES, defaults.combat_auto_mode),
+        clash_guard=_safe_enum(raw.get("clash_guard"), VALID_CLASH_GUARDS, defaults.clash_guard),
+        ego_policy=_safe_enum(raw.get("ego_policy"), VALID_EGO_POLICIES, defaults.ego_policy),
+        round1_defense_for_solo=_safe_bool(raw.get("round1_defense_for_solo"), defaults.round1_defense_for_solo),
+        handle_abnormality_events=_safe_bool(
+            raw.get("handle_abnormality_events"), defaults.handle_abnormality_events
+        ),
+        avoid_white_gossypium=_safe_bool(raw.get("avoid_white_gossypium"), defaults.avoid_white_gossypium),
+        auto_confirm_result=_safe_bool(raw.get("auto_confirm_result"), defaults.auto_confirm_result),
+        watch_mode=_safe_enum(raw.get("watch_mode"), VALID_BATTLE_WATCH_MODES, defaults.watch_mode),
+        apply_time_scale=_safe_bool(raw.get("apply_time_scale"), defaults.apply_time_scale),
+    )
+
+
+def _sanitize_battle_runtime(raw: dict[str, Any]) -> BattleRuntimeConfig:
+    defaults = BattleRuntimeConfig()
+    return BattleRuntimeConfig(
+        battle_skip_enabled=_safe_bool(raw.get("battle_skip_enabled"), defaults.battle_skip_enabled),
+        battle_skip_time_scale=_safe_float(
+            raw.get("battle_skip_time_scale"), defaults.battle_skip_time_scale, min_value=1.0, max_value=2.0
+        ),
+        instant_kill_enabled=_safe_bool(raw.get("instant_kill_enabled"), defaults.instant_kill_enabled),
+        instant_kill_enemies_only=_safe_bool(
+            raw.get("instant_kill_enemies_only"), defaults.instant_kill_enemies_only
+        ),
+        instant_kill_respect_immortal=_safe_bool(
+            raw.get("instant_kill_respect_immortal"), defaults.instant_kill_respect_immortal
+        ),
+        clash_dominance_enabled=_safe_bool(
+            raw.get("clash_dominance_enabled"), defaults.clash_dominance_enabled
+        ),
+        clash_dominance_min_margin=_safe_int(
+            raw.get("clash_dominance_min_margin"), defaults.clash_dominance_min_margin, min_value=1, max_value=20
+        ),
+        clash_dominance_max_power=_safe_int(
+            raw.get("clash_dominance_max_power"), defaults.clash_dominance_max_power, min_value=1, max_value=99
+        ),
     )
 
 
@@ -459,6 +584,9 @@ def _sanitize_mirror(raw: dict[str, Any]) -> MirrorConfig:
         clash_guard=_safe_enum(raw.get("clash_guard"), VALID_CLASH_GUARDS, defaults.clash_guard),
         ego_policy=_safe_enum(raw.get("ego_policy"), VALID_EGO_POLICIES, defaults.ego_policy),
         avoid_white_gossypium=_safe_bool(raw.get("avoid_white_gossypium"), defaults.avoid_white_gossypium),
+        use_shared_battle_config=_safe_bool(
+            raw.get("use_shared_battle_config"), defaults.use_shared_battle_config
+        ),
         use_starlight_buffs=_safe_bool(raw.get("use_starlight_buffs"), defaults.use_starlight_buffs),
         start_buff_priority=start_buff_priority,
         observe_gift_ids=_safe_int_list(raw.get("observe_gift_ids"), min_value=1),
@@ -510,6 +638,8 @@ def load_config(path: Path) -> AppConfig:
         auto_claim=_sanitize_auto_claim(_as_dict(data.get("auto_claim"))),
         daily=_sanitize_daily(_as_dict(data.get("daily"))),
         mirror=_sanitize_mirror(_as_dict(data.get("mirror"))),
+        battle=_sanitize_battle(_as_dict(data.get("battle"))),
+        battle_runtime=_sanitize_battle_runtime(_as_dict(data.get("battle_runtime"))),
         battle_log=_parse_battle_log(data.get("battle_log")),
     )
 

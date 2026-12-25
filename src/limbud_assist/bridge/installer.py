@@ -379,7 +379,7 @@ def install_bepinex(
         else:
             req = urllib.request.Request(
                 download_url,
-                headers={"User-Agent": "LimbudAssist-BridgeInstaller"},
+                headers={"User-Agent": "RhineLimCom-BridgeInstaller"},
             )
             fd, tmp_name = tempfile.mkstemp(prefix="bepinex6_", suffix=".zip")
             os.close(fd)

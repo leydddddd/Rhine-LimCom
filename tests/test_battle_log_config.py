@@ -9,7 +9,17 @@ from typing import Any
 import pytest
 import yaml
 
-from limbud_assist.config import AppConfig, BattleLogConfig, load_config, save_config
+from limbud_assist.config import (
+    DAMAGE_FACTOR_MAX,
+    DAMAGE_FACTOR_MIN,
+    DAMAGE_FACTOR_WARN_HIGH,
+    DAMAGE_FACTOR_WARN_LOW,
+    AppConfig,
+    BattleLogConfig,
+    evaluate_battle_log_config_warnings,
+    load_config,
+    save_config,
+)
 from limbud_assist.paths import default_config_path
 
 
@@ -46,7 +56,7 @@ def test_default_battle_log_config_is_monitor_only_and_isolated() -> None:
     assert custom.enabled_transforms == ["damage_amplifier"]
 
 
-@pytest.mark.parametrize("bad_factor", [0.99, 2.01, float("nan"), float("inf"), float("-inf"), True, False, "1.5", None])
+@pytest.mark.parametrize("bad_factor", [0.49, 4.01, float("nan"), float("inf"), float("-inf"), True, False, "1.5", None])
 def test_damage_factor_rejects_invalid_direct_and_yaml(tmp_path: Path, bad_factor: Any) -> None:
     with pytest.raises(ValueError):
         BattleLogConfig(damage_factor=bad_factor)
@@ -56,7 +66,7 @@ def test_damage_factor_rejects_invalid_direct_and_yaml(tmp_path: Path, bad_facto
         load_config(cfg_path)
 
 
-@pytest.mark.parametrize("good_factor", [1.0, 2.0, 1, 2, 1.5])
+@pytest.mark.parametrize("good_factor", [0.5, 0.75, 1.0, 1, 1.5, 2.0, 2, 3.5, 4.0, 4])
 def test_damage_factor_accepts_boundaries_and_normalizes_to_float(good_factor: int | float) -> None:
     cfg = BattleLogConfig(damage_factor=good_factor)
     assert cfg.damage_factor == float(good_factor)
@@ -234,3 +244,70 @@ def test_bundled_config_yaml_loads_and_equals_default_app_config() -> None:
     cfg = load_config(default_config_path())
     assert cfg == AppConfig()
     assert cfg.battle_log == BattleLogConfig()
+
+
+def test_battle_log_config_bound_constants() -> None:
+    assert DAMAGE_FACTOR_MIN == 0.5
+    assert DAMAGE_FACTOR_MAX == 4.0
+    assert DAMAGE_FACTOR_WARN_LOW == 0.75
+    assert DAMAGE_FACTOR_WARN_HIGH == 2.0
+
+
+def test_evaluate_battle_log_config_warnings_in_range_and_exact_boundaries() -> None:
+    assert evaluate_battle_log_config_warnings(BattleLogConfig()) == []
+
+    for factor in (0.75, 1.0, 1.5, 2.0):
+        assert evaluate_battle_log_config_warnings(BattleLogConfig(damage_factor=factor)) == []
+
+    for hp_delta in (-2500, 0, 2500):
+        assert evaluate_battle_log_config_warnings(BattleLogConfig(defense_hp_delta=hp_delta)) == []
+
+    for mp_delta in (-20, 0, 20):
+        assert evaluate_battle_log_config_warnings(BattleLogConfig(defense_mp_delta=mp_delta)) == []
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected_field"),
+    [
+        ({"damage_factor": 0.6}, "damage_factor"),
+        ({"damage_factor": 0.5}, "damage_factor"),
+        ({"damage_factor": 2.5}, "damage_factor"),
+        ({"damage_factor": 4.0}, "damage_factor"),
+        ({"defense_hp_delta": 3000}, "defense_hp_delta"),
+        ({"defense_hp_delta": -3000}, "defense_hp_delta"),
+        ({"defense_mp_delta": 25}, "defense_mp_delta"),
+        ({"defense_mp_delta": -25}, "defense_mp_delta"),
+    ],
+)
+def test_evaluate_battle_log_config_warnings_warn_band_accepted(
+    kwargs: dict[str, Any], expected_field: str
+) -> None:
+    cfg = BattleLogConfig(**kwargs)
+    warnings = evaluate_battle_log_config_warnings(cfg)
+    assert len(warnings) == 1
+    assert expected_field in warnings[0]
+
+
+def test_evaluate_battle_log_config_warnings_multiple_warnings() -> None:
+    cfg = BattleLogConfig(damage_factor=3.5, defense_hp_delta=-3000, defense_mp_delta=25)
+    warnings = evaluate_battle_log_config_warnings(cfg)
+    assert len(warnings) == 3
+    assert any("damage_factor" in w for w in warnings)
+    assert any("defense_hp_delta" in w for w in warnings)
+    assert any("defense_mp_delta" in w for w in warnings)
+
+
+@pytest.mark.parametrize(
+    "bad_kwargs",
+    [
+        {"damage_factor": 0.49},
+        {"damage_factor": 4.01},
+        {"defense_hp_delta": 10001},
+        {"defense_hp_delta": -10001},
+        {"defense_mp_delta": 46},
+        {"defense_mp_delta": -46},
+    ],
+)
+def test_battle_log_config_hard_bounds_still_reject(bad_kwargs: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        BattleLogConfig(**bad_kwargs)

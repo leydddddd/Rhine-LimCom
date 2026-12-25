@@ -175,3 +175,88 @@ def test_paths_resolution(tmp_path: Path) -> None:
     en_dir = fake_game / "LimbusCompany_Data" / "Assets" / "Resources_moved" / "Localize" / "en"
     en_dir.mkdir(parents=True)
     assert default_localize_en_dir(fake_game) == en_dir
+
+
+def test_battle_config_runtime_and_team_deploy_sanitization_roundtrip(tmp_path: Path) -> None:
+    defaults = AppConfig()
+    assert defaults.battle.strategy == "smart"
+    assert defaults.battle.watch_mode == "continuous"
+    assert defaults.battle.apply_time_scale is True
+    assert defaults.battle_runtime.battle_skip_enabled is False
+    assert defaults.battle_runtime.battle_skip_time_scale == 1.5
+    assert defaults.battle_runtime.instant_kill_enabled is False
+    assert defaults.battle_runtime.instant_kill_enemies_only is True
+    assert defaults.battle_runtime.instant_kill_respect_immortal is True
+    assert defaults.battle_runtime.clash_dominance_enabled is False
+    assert defaults.battle_runtime.clash_dominance_min_margin == 3
+    assert defaults.battle_runtime.clash_dominance_max_power == 99
+    assert defaults.mirror.use_shared_battle_config is False
+    assert defaults.mirror.teams[0].deploy_mode == "auto"
+
+    corrupt_path = tmp_path / "corrupt_battle.yaml"
+    corrupt_path.write_text(
+        yaml.safe_dump(
+            {
+                "battle": {
+                    "strategy": "invalid",
+                    "combat_auto_mode": "yolo",
+                    "clash_guard": "bad",
+                    "ego_policy": "bad",
+                    "watch_mode": "forever",
+                    "round1_defense_for_solo": "yes",
+                },
+                "battle_runtime": {
+                    "battle_skip_enabled": "yes",
+                    "battle_skip_time_scale": 9.0,
+                    "clash_dominance_min_margin": 999,
+                    "clash_dominance_max_power": 5000,
+                },
+                "mirror": {
+                    "use_shared_battle_config": "nope",
+                    "teams": [
+                        {
+                            "deploy_mode": "random",
+                            "sinner_order": [3, 1, 3, 0, 15, True, 2],
+                            "re_formation_each_floor": True,
+                            "secondary_archetype": "Poise",
+                        }
+                    ],
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_config(corrupt_path)
+    assert loaded.battle.strategy == "smart"
+    assert loaded.battle.combat_auto_mode == "win_rate"
+    assert loaded.battle.clash_guard == "off"
+    assert loaded.battle.ego_policy == "off"
+    assert loaded.battle.watch_mode == "continuous"
+    assert loaded.battle.round1_defense_for_solo is False
+    assert loaded.battle_runtime.battle_skip_enabled is False
+    assert loaded.battle_runtime.battle_skip_time_scale == 2.0
+    assert loaded.battle_runtime.clash_dominance_min_margin == 20
+    assert loaded.battle_runtime.clash_dominance_max_power == 99
+    assert loaded.mirror.use_shared_battle_config is False
+    assert loaded.mirror.teams[0].deploy_mode == "auto"
+    assert loaded.mirror.teams[0].sinner_order == [3, 1, 2]
+    assert loaded.mirror.teams[0].re_formation_each_floor is True
+    assert loaded.mirror.teams[0].secondary_archetype == "Poise"
+
+    # Roundtrip save & load
+    loaded.battle.strategy = "static"
+    loaded.battle.watch_mode = "single"
+    loaded.battle.auto_confirm_result = False
+    loaded.battle_runtime.battle_skip_enabled = True
+    loaded.battle_runtime.battle_skip_time_scale = 1.75
+    loaded.battle_runtime.instant_kill_enabled = True
+    loaded.battle_runtime.clash_dominance_enabled = True
+    loaded.battle_runtime.clash_dominance_min_margin = 5
+    loaded.battle_runtime.clash_dominance_max_power = 50
+    loaded.mirror.use_shared_battle_config = True
+    loaded.mirror.teams[0].deploy_mode = "fixed"
+
+    rt_path = tmp_path / "roundtrip.yaml"
+    save_config(loaded, rt_path)
+    reloaded = load_config(rt_path)
+    assert reloaded == loaded

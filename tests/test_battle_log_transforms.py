@@ -933,9 +933,16 @@ def test_registry_lookup_build_and_validation() -> None:
         get_transform_spec("does_not_exist")
 
     # Invalid parameters rejected
-    for bad_factor in (0.99, 2.01, True, float("nan"), "1.5"):
+    for out_of_range_factor in (0.49, 4.01):
+        with pytest.raises(ValueError, match=r"\[0\.5, 4\.0\]"):
+            build_transform("damage_amplifier", factor=out_of_range_factor)
+
+    for bad_factor in (True, float("nan"), "1.5"):
         with pytest.raises(ValueError):
             build_transform("damage_amplifier", factor=bad_factor)
+
+    for ok_factor in (0.5, 0.75, 1.0, 2.0, 2.5, 4.0):
+        assert callable(build_transform("damage_amplifier", factor=ok_factor))
 
     for bad_hp in (True, 1.5, "10"):
         with pytest.raises(ValueError):
@@ -1036,7 +1043,7 @@ _NON_EMPTY_FIXTURES: list[tuple[str, dict[str, Any]]] = [
 
 
 @pytest.mark.parametrize("fixture_name,raw_dict", _NON_EMPTY_FIXTURES)
-@pytest.mark.parametrize("factor", [1.0, 1.15, 1.5, 1.75, 2.0])
+@pytest.mark.parametrize("factor", [0.5, 0.75, 1.0, 1.15, 1.5, 1.75, 2.0, 2.5, 4.0])
 @pytest.mark.parametrize("only_player_attackers", [False, True])
 def test_damage_amplifier_preserves_all_7_invariants(
     fixture_name: str,

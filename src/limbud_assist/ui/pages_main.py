@@ -59,7 +59,7 @@ class MainTabPage(QWidget):
         root.setSpacing(8)
 
         self.sub_tab_bar = SubTabBar(
-            ["Daily Routine", "Enkephalin Exchange", "Auto Claim Reward"],
+            ["Daily Routine", "Enkephalin Exchange", "Auto Claim Rewards"],
             self,
         )
         root.addWidget(self.sub_tab_bar)
@@ -104,7 +104,7 @@ class MainTabPage(QWidget):
 
         status_grid.addRow("Enkephalin:", self.enkephalin_label)
         status_grid.addRow("Modules:", self.modules_label)
-        status_grid.addRow("BP Level / Red-Dot:", self.bp_label)
+        status_grid.addRow("Battle Pass / Unclaimed:", self.bp_label)
         status_grid.addRow("Claimable Mail:", self.mail_label)
         status_grid.addRow("MD Weekly Bonuses:", self.md_bonus_label)
         status_grid.addRow("Active MD Status:", self.active_md_label)

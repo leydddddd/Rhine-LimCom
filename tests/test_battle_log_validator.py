@@ -997,3 +997,83 @@ def test_w6_o3_defeated_removal_warns_while_alive_body_or_part_removal_fails() -
     )
     assert live_alive_part.by_id(3).status == "FAIL"
     assert any("units vanished mid-wave [11]" in d for d in live_alive_part.by_id(3).details)
+
+
+# ---------------------------------------------------------------------------
+# 5. D1 runtime one-shot kill & compressed turn recalibration tests
+# ---------------------------------------------------------------------------
+
+
+def test_d1_runtime_oneshot_kill_fixture_strict_fail_vs_live_warn() -> None:
+    fixture = Path(__file__).parent / "fixtures" / "battle_log" / "runtime_oneshot_kill.json"
+    env, log_set = parse_battle_log_envelope(fixture.read_text(encoding="utf-8"))
+
+    strict_rep = validate_battle_log(log_set, envelope=env)
+    assert strict_rep.by_id(3).status == "FAIL"
+    assert any("without lethal cumulative damage" in d for d in strict_rep.by_id(3).details)
+
+    live_rep = validate_battle_log(log_set, envelope=env, config=live_validation_config())
+    assert live_rep.by_id(3).status == "WARN"
+    assert any("runtime under-logged lethal" in d for d in live_rep.by_id(3).details)
+    for inv_id in range(4, 8):
+        assert live_rep.by_id(inv_id).status == "PASS"
+
+
+def test_d1_runtime_compressed_turn_fixture_strict_fail_vs_live_warn() -> None:
+    fixture = Path(__file__).parent / "fixtures" / "battle_log" / "runtime_compressed_turn.json"
+    env, log_set = parse_battle_log_envelope(fixture.read_text(encoding="utf-8"))
+
+    strict_rep = validate_battle_log(log_set, envelope=env)
+    assert strict_rep.by_id(3).status == "FAIL"
+
+    live_rep = validate_battle_log(log_set, envelope=env, config=live_validation_config())
+    assert live_rep.by_id(3).status == "WARN"
+    assert any("runtime under-logged lethal" in d for d in live_rep.by_id(3).details)
+    assert any("defeated units removed mid-wave [2001]" in d for d in live_rep.by_id(3).details)
+    for inv_id in range(4, 8):
+        assert live_rep.by_id(inv_id).status == "PASS"
+
+
+def test_d1_alive_vanish_duplicate_uid_and_id_change_still_fail() -> None:
+    # (a) Alive unit vanishing mid-wave still FAILs even with both flags enabled
+    raw_alive_vanish = _make_base_live_test_dict(
+        ba_turns=[
+            [
+                {"uid": 1, "id": 10101, "hp": 200, "mp": 0, "bf": []},
+                {"uid": 10, "id": 1092, "hp": 120, "mp": 0, "bf": []},
+            ],
+            [
+                {"uid": 1, "id": 10101, "hp": 200, "mp": 5, "bf": []},
+            ],
+        ],
+        dam_turns=[
+            [{"id1": 1, "id2": 10, "aid": 1, "val": 30, "dst": 0, "bfk": 0}],
+            [],
+        ],
+    )
+    cfg_both = ValidationConfig(
+        allow_underlogged_lethal=True,
+        allow_compressed_turn_removal=True,
+    )
+    rep_vanish = validate_battle_log(parse_battle_log_set(raw_alive_vanish), config=cfg_both)
+    assert rep_vanish.by_id(3).status == "FAIL"
+    assert any("units vanished mid-wave [10]" in d for d in rep_vanish.by_id(3).details)
+
+    # (b) Duplicate uid still FAILs under live_validation_config()
+    raw_dup = _make_base_live_test_dict()
+    raw_dup["logs"][0]["ba"].append(deepcopy(raw_dup["logs"][0]["ba"][1]))
+    rep_dup = validate_battle_log(
+        parse_battle_log_set(raw_dup), config=live_validation_config()
+    )
+    assert rep_dup.by_id(3).status == "FAIL"
+    assert any("duplicate uid=10" in d for d in rep_dup.by_id(3).details)
+
+    # (c) uid id change still FAILs under live_validation_config()
+    raw_id_change = _make_base_live_test_dict()
+    raw_id_change["logs"][1]["ba"][1]["id"] = 9999
+    rep_id = validate_battle_log(
+        parse_battle_log_set(raw_id_change), config=live_validation_config()
+    )
+    assert rep_id.by_id(3).status == "FAIL"
+    assert any("unit id changed 1092->9999" in d for d in rep_id.by_id(3).details)
+

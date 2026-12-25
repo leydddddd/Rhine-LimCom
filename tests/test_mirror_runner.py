@@ -4002,3 +4002,276 @@ def test_transition_status_emission_and_stage_info_formation_cooldown(monkeypatc
         (formation_btn, "To Battle!"),
         (formation_btn, "To Battle!"),
     ]
+
+
+def test_configure_dungeon_formation_caps_orders_filters_and_retry_cap() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(mirror=MirrorConfig(run_count=1, auto_claim_achievements=False))
+
+    class FormationClient:
+        def __init__(self) -> None:
+            self.clicks: list[dict[str, Any]] = []
+
+        def click_button(
+            self,
+            path: str = "",
+            text: str = "",
+            target_x: int | None = None,
+            target_y: int | None = None,
+            **_: Any,
+        ) -> dict[str, Any]:
+            self.clicks.append({"path": path, "text": text, "target_x": target_x, "target_y": target_y})
+            return {"ok": True}
+
+    def _make_units(
+        total: int = 12,
+        *,
+        participated: list[int] | None = None,
+        dead: set[int] = frozenset(),
+        banned: set[int] = frozenset(),
+        non_clickable: set[int] = frozenset(),
+    ) -> list[dict[str, Any]]:
+        part_map = {cid: idx + 1 for idx, cid in enumerate(participated or [])}
+        units = []
+        for cid in range(1, total + 1):
+            units.append(
+                {
+                    "characterId": cid,
+                    "index": cid - 1,
+                    "isParticipated": cid in part_map,
+                    "participateOrder": part_map.get(cid, 0),
+                    "isDead": cid in dead,
+                    "isBanned": cid in banned,
+                    "isNonClickable": cid in non_clickable,
+                    "buttonPath": f"DungeonFormation/Unit_{cid}",
+                    "centerX": 100 + cid * 10,
+                    "centerY": 200,
+                }
+            )
+        return units
+
+    # 1. Dynamic caps (5/5, 6/6, 12/12) + already-matching fast path
+    for cap in (5, 6, 12):
+        c = FormationClient()
+        runner = MirrorDungeonRunner(cfg, c, db, AssistLogger(), poll_interval_sec=0.0)
+        team = TeamProfile(deploy_mode="auto", deploy_count=6, sinner_order=list(range(1, 13)))
+        mirror = {
+            "currentFloor": 1,
+            "currentNodeId": cap,
+            "formation": {
+                "active": True,
+                "minParticipants": 1,
+                "maxParticipants": cap,
+                "selectedCount": cap,
+                "isConfirmClickable": True,
+                "startButtonPath": "DungeonFormation/[Button]StartBattle",
+                "clearButtonPath": "DungeonFormation/btn_clearParticipants",
+                "units": _make_units(participated=list(range(1, cap + 1))),
+            },
+        }
+        assert runner._configure_dungeon_formation(mirror, team, {"scene": "MirrorDungeonScene", "buttons": []}) is True
+        assert c.clicks == [{"path": "DungeonFormation/[Button]StartBattle", "text": "To Battle!", "target_x": None, "target_y": None}]
+
+    # 2. Clear wrong selection, respect mustIncludeIds + skip dead/banned/nonClickable + ordered portrait clicks
+    c_edit = FormationClient()
+    runner_edit = MirrorDungeonRunner(cfg, c_edit, db, AssistLogger(), poll_interval_sec=0.0)
+    team_pref = TeamProfile(deploy_mode="auto", deploy_count=6, sinner_order=[3, 2, 1, 4, 5, 6, 7])
+    mirror_wrong = {
+        "currentFloor": 2,
+        "currentNodeId": 10,
+        "formation": {
+            "active": True,
+            "minParticipants": 1,
+            "maxParticipants": 5,
+            "selectedCount": 2,
+            "mustIncludeIds": [7],
+            "isConfirmClickable": True,
+            "startButtonPath": "DungeonFormation/[Button]StartBattle",
+            "clearButtonPath": "DungeonFormation/btn_clearParticipants",
+            "units": _make_units(
+                participated=[8, 9],
+                dead={3},
+                banned={2},
+                non_clickable={4},
+            ),
+        },
+    }
+    # Step A: mismatches desired [7, 1, 5, 6, 8] -> clears first
+    assert runner_edit._configure_dungeon_formation(mirror_wrong, team_pref, {}) is True
+    assert c_edit.clicks[-1]["path"] == "DungeonFormation/btn_clearParticipants"
+
+    # Step B: now empty -> clicks Sinner #7 (mustIncludeId) first with coords, then #1, #5, #6, #8, then StartBattle
+    selected: list[int] = []
+    for _ in range(6):
+        mirror_step = {
+            "currentFloor": 2,
+            "currentNodeId": 10,
+            "formation": {
+                "active": True,
+                "minParticipants": 1,
+                "maxParticipants": 5,
+                "selectedCount": len(selected),
+                "mustIncludeIds": [7],
+                "isConfirmClickable": len(selected) > 0,
+                "startButtonPath": "DungeonFormation/[Button]StartBattle",
+                "clearButtonPath": "DungeonFormation/btn_clearParticipants",
+                "units": _make_units(
+                    participated=selected,
+                    dead={3},
+                    banned={2},
+                    non_clickable={4},
+                ),
+            },
+        }
+        assert runner_edit._configure_dungeon_formation(mirror_step, team_pref, {}) is True
+        last = c_edit.clicks[-1]
+        if last["path"].startswith("DungeonFormation/Unit_"):
+            selected.append(int(last["path"].split("_")[1]))
+
+    assert selected == [7, 1, 5, 6, 8]
+    assert c_edit.clicks[1]["target_x"] == 170
+    assert c_edit.clicks[1]["target_y"] == 200
+    assert c_edit.clicks[-1]["path"] == "DungeonFormation/[Button]StartBattle"
+
+    # 3. Fixed deploy_mode caps at min(deploy_count, maxParticipants)
+    c_fixed = FormationClient()
+    runner_fixed = MirrorDungeonRunner(cfg, c_fixed, db, AssistLogger(), poll_interval_sec=0.0)
+    team_fixed = TeamProfile(deploy_mode="fixed", deploy_count=3, sinner_order=[5, 4, 3, 2, 1])
+    mirror_fixed = {
+        "currentFloor": 1,
+        "currentNodeId": 99,
+        "formation": {
+            "active": True,
+            "minParticipants": 1,
+            "maxParticipants": 6,
+            "selectedCount": 3,
+            "isConfirmClickable": True,
+            "startButtonPath": "DungeonFormation/[Button]StartBattle",
+            "units": _make_units(participated=[5, 4, 3]),
+        },
+    }
+    assert runner_fixed._configure_dungeon_formation(mirror_fixed, team_fixed, {}) is True
+    assert c_fixed.clicks[-1]["path"] == "DungeonFormation/[Button]StartBattle"
+
+    # 4. Retry cap (up to 3 adjustment attempts on unchanged formation -> falls back cleanly)
+    c_stuck = FormationClient()
+    runner_stuck = MirrorDungeonRunner(cfg, c_stuck, db, AssistLogger(), poll_interval_sec=0.0)
+    mirror_stuck = {
+        "currentFloor": 3,
+        "currentNodeId": 5,
+        "formation": {
+            "active": True,
+            "minParticipants": 1,
+            "maxParticipants": 5,
+            "selectedCount": 2,
+            "isConfirmClickable": True,
+            "startButtonPath": "DungeonFormation/[Button]StartBattle",
+            "clearButtonPath": "DungeonFormation/btn_clearParticipants",
+            "units": _make_units(participated=[10, 11]),
+        },
+    }
+    for _ in range(3):
+        assert runner_stuck._configure_dungeon_formation(mirror_stuck, team_pref, {}) is True
+    assert all(click["path"] == "DungeonFormation/btn_clearParticipants" for click in c_stuck.clicks)
+    # 4th call hits retry cap -> falls back to StartBattle instead of looping infinitely
+    assert runner_stuck._configure_dungeon_formation(mirror_stuck, team_pref, {}) is True
+    assert c_stuck.clicks[-1]["path"] == "DungeonFormation/[Button]StartBattle"
+
+
+def test_start_gift_skips_white_gossypium_and_shop_receives_owned_gift_levels() -> None:
+    db = _build_test_db()
+    cfg = AppConfig(
+        mirror=MirrorConfig(
+            avoid_white_gossypium=True,
+            use_shared_battle_config=True,
+            teams=[TeamProfile(formation_id=1, name="Burn Squad", primary_archetype="Burn")],
+        )
+    )
+    cfg.battle.strategy = "static"
+    cfg.battle.combat_auto_mode = "damage"
+
+    client = ScriptedMirrorClient(mirror_sequence=[{"floor": 1, "phase": "SHOP"}])
+    runner = MirrorDungeonRunner(cfg, client, db, AssistLogger(), poll_interval_sec=0.0)
+
+    # 1. MD_StartGift skips White Gossypium toggle when avoid_white_gossypium=True
+    start_gift_ui = {
+        "scene": "MainUIScene",
+        "buttons": [
+            {
+                "path": "SelectEgoGiftCategorySetUIPanel/EgoGiftDescription_SelectCategoryPanel (0)",
+                "text": "White Gossypium",
+                "isToggle": True,
+                "isOn": False,
+                "interactable": True,
+                "centerX": 100,
+                "centerY": 100,
+            },
+            {
+                "path": "SelectEgoGiftCategorySetUIPanel/EgoGiftDescription_SelectCategoryPanel (1)",
+                "text": "Hellterfly's Dream",
+                "isToggle": True,
+                "isOn": False,
+                "interactable": True,
+                "centerX": 200,
+                "centerY": 100,
+            },
+        ],
+    }
+    assert runner._handle_fresh_entry_panels(cfg.mirror.teams[0], ui_payload=start_gift_ui) is True
+    assert client.clicks == [
+        ("SelectEgoGiftCategorySetUIPanel/EgoGiftDescription_SelectCategoryPanel (1)", "Hellterfly's Dream")
+    ]
+
+    # 2. use_shared_battle_config=True routes Mirror Dungeon combat through cfg.battle
+    client_battle = ScriptedBattleClientDouble(
+        battle_state={"phase": "WAIT_COMMAND", "round": 1, "allies": [{"sinnerId": 1}]}
+    )
+    runner_shared = MirrorDungeonRunner(cfg, client_battle, db, AssistLogger(), poll_interval_sec=0.0)
+    assert runner_shared._handle_battle(cfg.mirror.teams[0], floor=1) is None
+    assert client_battle.battle_autos == [("damage", True)]
+
+    # 3. ownedGiftLevels from mirror_state prevents re-enhancing max-level (+2) gift in shop
+    db_enh = MasterDB(gifts={103: EgoGiftMeta(gift_id=103, name="Burn Keeper", tier=3, keyword="Burn")})
+    cfg_shop = AppConfig(
+        mirror=MirrorConfig(
+            avoid_white_gossypium=True,
+            shop=ShopStrategyConfig(
+                cost_reserve=0,
+                max_normal_refresh=0,
+                max_keyword_refresh=0,
+                do_not_enhance=False,
+                do_not_fuse=True,
+                skill_replacement=False,
+            ),
+        )
+    )
+    c_shop = ScriptedMirrorClient(mirror_sequence=[{"floor": 3, "phase": "SHOP"}])
+    r_shop = MirrorDungeonRunner(cfg_shop, c_shop, db_enh, AssistLogger(), poll_interval_sec=0.0)
+    r_shop._handle_shop(
+        {
+            "ownedGifts": [103],
+            "ownedGiftLevels": {"103": 2},
+            "shop": {"active": True, "slots": [], "enhanceCost": 50},
+        },
+        cfg_shop.mirror.teams[0],
+        floor=3,
+        cost=200,
+    )
+    # Since #103 is already level 2, runner should leave instead of enhancing #103
+    assert c_shop.clicks == [("MirrorDungeonShopUIController/btn_leave", "Leave")]
+
+
+class ScriptedBattleClientDouble:
+    """Minimal battle client double for shared-config Mirror Dungeon combat test."""
+
+    def __init__(self, battle_state: dict[str, Any]) -> None:
+        self._battle = dict(battle_state)
+        self.battle_autos: list[tuple[str, bool]] = []
+
+    def get_battle_state(self) -> dict[str, Any]:
+        return dict(self._battle)
+
+    def battle_auto(self, mode: str, start_battle: bool = False) -> dict[str, Any]:
+        self.battle_autos.append((mode, start_battle))
+        return {"ok": True}
+

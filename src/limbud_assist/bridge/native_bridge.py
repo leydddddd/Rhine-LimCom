@@ -33,6 +33,11 @@ INSTANT_KILL_STATUS_ROUTE = "/battle/instant_kill/status"
 INSTANT_KILL_HARD_MAX_DAMAGE = 10000
 INSTANT_KILL_DEFAULT_WARN_DAMAGE = 2500
 INSTANT_KILL_DEFAULT_LEVEL_RATIO = 150.0
+CLASH_DOMINANCE_CONFIG_ROUTE = "/battle/clash_dominance/config"
+CLASH_DOMINANCE_STATUS_ROUTE = "/battle/clash_dominance/status"
+CLASH_DOMINANCE_HARD_MAX_POWER = 99
+CLASH_DOMINANCE_DEFAULT_MARGIN = 5
+CLASH_DOMINANCE_MAX_MARGIN = 20
 _UNSUPPORTED_HTTP_CODES = (404, 405, 501)
 
 
@@ -150,6 +155,73 @@ class InstantKillStatusResult:
     hits_fail_closed: int
     last_decision: dict[str, Any] | None
     message: str
+
+
+@dataclass
+class ClashDominanceConfig:
+    """Configuration for bounded native clash-dominance power adjustment."""
+
+    enabled: bool = False
+    players_only: bool = True
+    require_in_battle: bool = True
+    fail_closed_on_drift: bool = True
+    fail_closed_on_detector: bool = True
+    min_margin: int = CLASH_DOMINANCE_DEFAULT_MARGIN
+    max_power_cap: int = CLASH_DOMINANCE_HARD_MAX_POWER
+
+    def __post_init__(self) -> None:
+        self.enabled = _require_strict_bool(self.enabled, "enabled")
+        self.players_only = _require_strict_bool(self.players_only, "players_only")
+        self.require_in_battle = _require_strict_bool(
+            self.require_in_battle, "require_in_battle"
+        )
+        self.fail_closed_on_drift = _require_strict_bool(
+            self.fail_closed_on_drift, "fail_closed_on_drift"
+        )
+        self.fail_closed_on_detector = _require_strict_bool(
+            self.fail_closed_on_detector, "fail_closed_on_detector"
+        )
+        self.min_margin = _require_strict_int(
+            self.min_margin,
+            "min_margin",
+            min_value=1,
+            max_value=CLASH_DOMINANCE_MAX_MARGIN,
+        )
+        self.max_power_cap = _require_strict_int(
+            self.max_power_cap,
+            "max_power_cap",
+            min_value=1,
+            max_value=CLASH_DOMINANCE_HARD_MAX_POWER,
+        )
+
+
+@dataclass(frozen=True)
+class ClashDominanceConfigPushResult:
+    """Outcome of pushing ClashDominanceConfig to the native bridge."""
+
+    ok: bool
+    status: str
+    config: dict[str, Any] | None
+    hook_installed: bool
+    drift_detected: bool
+    message: str
+
+
+@dataclass(frozen=True)
+class ClashDominanceStatusResult:
+    """Outcome of fetching clash-dominance status from the native bridge."""
+
+    ok: bool
+    status: str
+    config: dict[str, Any] | None
+    hook_installed: bool
+    drift_detected: bool
+    clashes_observed: int
+    clashes_overridden: int
+    clashes_fail_closed: int
+    last_decision: dict[str, Any] | None
+    drift_details: str = ""
+    message: str = ""
 
 
 @dataclass
@@ -1291,4 +1363,210 @@ def get_instant_kill_status(
         hits_fail_closed=hits_fail_closed,
         last_decision=last_decision,
         message="Instant kill status fetched.",
+    )
+
+
+def clash_dominance_config_to_payload(cfg: ClashDominanceConfig) -> dict[str, Any]:
+    """Serialize a ``ClashDominanceConfig`` into a fresh JSON-ready dict."""
+    if not isinstance(cfg, ClashDominanceConfig):
+        raise TypeError(f"Expected ClashDominanceConfig, got {type(cfg).__name__}")
+    return {
+        "enabled": bool(cfg.enabled),
+        "players_only": bool(cfg.players_only),
+        "require_in_battle": bool(cfg.require_in_battle),
+        "fail_closed_on_drift": bool(cfg.fail_closed_on_drift),
+        "fail_closed_on_detector": bool(cfg.fail_closed_on_detector),
+        "min_margin": int(cfg.min_margin),
+        "max_power_cap": int(cfg.max_power_cap),
+    }
+
+
+def set_clash_dominance_config(
+    cfg: ClashDominanceConfig,
+    *,
+    bridge_url: str = DEFAULT_BRIDGE_URL,
+    timeout_sec: float = 3.0,
+) -> ClashDominanceConfigPushResult:
+    """Push ``ClashDominanceConfig`` to ``POST {bridge_url}/battle/clash_dominance/config``."""
+    payload_dict = clash_dominance_config_to_payload(cfg)
+    base = (bridge_url or DEFAULT_BRIDGE_URL).rstrip("/")
+    url = f"{base}{CLASH_DOMINANCE_CONFIG_ROUTE}"
+    outcome, code, payload, err_bytes, detail_msg = _request_json_object(
+        url,
+        method="POST",
+        body_bytes=json.dumps(payload_dict).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        timeout_sec=timeout_sec,
+    )
+
+    if outcome == "unsupported":
+        return ClashDominanceConfigPushResult(
+            ok=False,
+            status="unsupported",
+            config=None,
+            hook_installed=False,
+            drift_detected=False,
+            message=f"Clash dominance config route unsupported by attached bridge (HTTP {code}).",
+        )
+    if outcome == "http_error":
+        if code == 400:
+            detail = _extract_http_error_detail(err_bytes)
+            msg = (
+                f"Invalid clash dominance config (HTTP 400): {detail}"
+                if detail
+                else "Invalid clash dominance config (HTTP 400)."
+            )
+            return ClashDominanceConfigPushResult(
+                ok=False,
+                status="bad_request",
+                config=None,
+                hook_installed=False,
+                drift_detected=False,
+                message=msg,
+            )
+        return ClashDominanceConfigPushResult(
+            ok=False,
+            status="error",
+            config=None,
+            hook_installed=False,
+            drift_detected=False,
+            message=f"Clash dominance config push failed (HTTP {code}).",
+        )
+    if outcome == "unreachable":
+        return ClashDominanceConfigPushResult(
+            ok=False,
+            status="unreachable",
+            config=None,
+            hook_installed=False,
+            drift_detected=False,
+            message=f"Native bridge unreachable at {url}: {detail_msg}",
+        )
+    if outcome != "ok" or payload is None:
+        return ClashDominanceConfigPushResult(
+            ok=False,
+            status="error",
+            config=None,
+            hook_installed=False,
+            drift_detected=False,
+            message=f"Invalid clash dominance config response from {url}: {detail_msg}",
+        )
+
+    raw_cfg = payload.get("config")
+    resp_cfg = raw_cfg if isinstance(raw_cfg, dict) else None
+    hook_installed = _extract_bool_field(payload, "hookInstalled", "hook_installed")
+    drift_detected = _extract_bool_field(payload, "driftDetected", "drift_detected")
+    return ClashDominanceConfigPushResult(
+        ok=True,
+        status="ok",
+        config=resp_cfg,
+        hook_installed=hook_installed,
+        drift_detected=drift_detected,
+        message="Clash dominance config pushed.",
+    )
+
+
+def get_clash_dominance_status(
+    *,
+    bridge_url: str = DEFAULT_BRIDGE_URL,
+    timeout_sec: float = 3.0,
+) -> ClashDominanceStatusResult:
+    """Fetch clash-dominance status from ``GET {bridge_url}/battle/clash_dominance/status``."""
+    base = (bridge_url or DEFAULT_BRIDGE_URL).rstrip("/")
+    url = f"{base}{CLASH_DOMINANCE_STATUS_ROUTE}"
+    outcome, code, payload, _err_bytes, detail_msg = _request_json_object(
+        url,
+        method="GET",
+        body_bytes=None,
+        headers={"Accept": "application/json"},
+        timeout_sec=timeout_sec,
+    )
+
+    if outcome == "unsupported":
+        return ClashDominanceStatusResult(
+            ok=False,
+            status="unsupported",
+            config=None,
+            hook_installed=False,
+            drift_detected=False,
+            clashes_observed=0,
+            clashes_overridden=0,
+            clashes_fail_closed=0,
+            last_decision=None,
+            drift_details="",
+            message=f"Clash dominance status route unsupported by attached bridge (HTTP {code}).",
+        )
+    if outcome == "http_error":
+        return ClashDominanceStatusResult(
+            ok=False,
+            status="error",
+            config=None,
+            hook_installed=False,
+            drift_detected=False,
+            clashes_observed=0,
+            clashes_overridden=0,
+            clashes_fail_closed=0,
+            last_decision=None,
+            drift_details="",
+            message=f"Clash dominance status fetch failed (HTTP {code}).",
+        )
+    if outcome == "unreachable":
+        return ClashDominanceStatusResult(
+            ok=False,
+            status="unreachable",
+            config=None,
+            hook_installed=False,
+            drift_detected=False,
+            clashes_observed=0,
+            clashes_overridden=0,
+            clashes_fail_closed=0,
+            last_decision=None,
+            drift_details="",
+            message=f"Native bridge unreachable at {url}: {detail_msg}",
+        )
+    if outcome != "ok" or payload is None:
+        return ClashDominanceStatusResult(
+            ok=False,
+            status="error",
+            config=None,
+            hook_installed=False,
+            drift_detected=False,
+            clashes_observed=0,
+            clashes_overridden=0,
+            clashes_fail_closed=0,
+            last_decision=None,
+            drift_details="",
+            message=f"Invalid clash dominance status response from {url}: {detail_msg}",
+        )
+
+    raw_cfg = payload.get("config")
+    resp_cfg = raw_cfg if isinstance(raw_cfg, dict) else None
+    hook_installed = _extract_bool_field(payload, "hookInstalled", "hook_installed")
+    drift_detected = _extract_bool_field(payload, "driftDetected", "drift_detected")
+    clashes_observed = _extract_int_field(payload, "clashesObserved", "clashes_observed")
+    clashes_overridden = _extract_int_field(
+        payload, "clashesOverridden", "clashes_overridden"
+    )
+    clashes_fail_closed = _extract_int_field(
+        payload, "clashesFailClosed", "clashes_fail_closed"
+    )
+    raw_last = _extract_payload_field(payload, "lastDecision", "last_decision")
+    last_decision = raw_last if isinstance(raw_last, dict) else None
+    raw_drift_details = _extract_payload_field(payload, "driftDetails", "drift_details")
+    drift_details = raw_drift_details if isinstance(raw_drift_details, str) else ""
+
+    return ClashDominanceStatusResult(
+        ok=True,
+        status="ok",
+        config=resp_cfg,
+        hook_installed=hook_installed,
+        drift_detected=drift_detected,
+        clashes_observed=clashes_observed,
+        clashes_overridden=clashes_overridden,
+        clashes_fail_closed=clashes_fail_closed,
+        last_decision=last_decision,
+        drift_details=drift_details,
+        message="Clash dominance status fetched.",
     )

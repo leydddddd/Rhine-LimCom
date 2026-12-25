@@ -120,6 +120,7 @@ def _desirable_buy_candidates(
     reserved: set[int],
     primary_archetype: str,
     db: MasterDB,
+    avoid_white_gossypium: bool = True,
 ) -> list[tuple[tuple[int, int, int, int], int, int, str]]:
     """Return sorted [(sort_key, gift_id, price, keyword)] for unsold desirable shop EGO gifts."""
     candidates: list[tuple[tuple[int, int, int, int], int, int, str]] = []
@@ -127,7 +128,7 @@ def _desirable_buy_candidates(
         if not isinstance(slot, dict) or _slot_is_sold_out(slot) or _slot_type(slot) != "eg":
             continue
         gid = _slot_gift_id(slot)
-        if gid <= 0 or gid in owned_set or is_blacklisted_gift(gid, db):
+        if gid <= 0 or gid in owned_set or (avoid_white_gossypium and is_blacklisted_gift(gid, db)):
             continue
         meta = db.get_gift(gid)
         is_reserved = gid in reserved
@@ -325,6 +326,30 @@ def _plan_skill_replace(
     return None
 
 
+def _plan_buy(
+    desirable_shop: list[tuple[tuple[int, int, int, int], int, int, str]],
+    spendable: int,
+    effective_reserve: int,
+    primary_archetype: str,
+    cfg: ShopStrategyConfig,
+    *,
+    avoid_white_gossypium: bool = True,
+) -> ShopAction | None:
+    """Select the highest-priority affordable EGO gift purchase, if any."""
+    del avoid_white_gossypium  # Applied when building desirable_shop candidates.
+    if cfg.do_not_buy:
+        return None
+    for _, gid, price, kw in desirable_shop:
+        if price <= spendable:
+            return ShopAction(
+                kind="buy",
+                target_id=gid,
+                keyword=kw or primary_archetype,
+                reason=f"Buying desirable EGO gift #{gid} (price={price}, reserve={effective_reserve})",
+            )
+    return None
+
+
 def _plan_sell(
     owned_gift_ids: list[int],
     reserved: set[int],
@@ -333,17 +358,19 @@ def _plan_sell(
     primary_archetype: str,
     cfg: ShopStrategyConfig,
     db: MasterDB,
+    avoid_white_gossypium: bool = True,
 ) -> ShopAction | None:
     if cfg.do_not_sell:
         return None
 
-    for gid in dict.fromkeys(owned_gift_ids):
-        if is_blacklisted_gift(gid, db):
-            return ShopAction(
-                kind="sell",
-                target_id=gid,
-                reason=f"Selling blacklisted gift #{gid}",
-            )
+    if avoid_white_gossypium:
+        for gid in dict.fromkeys(owned_gift_ids):
+            if is_blacklisted_gift(gid, db):
+                return ShopAction(
+                    kind="sell",
+                    target_id=gid,
+                    reason=f"Selling blacklisted gift #{gid}",
+                )
 
     unaffordable = [item for item in desirable_shop if item[2] > spendable]
     if not unaffordable:
@@ -380,6 +407,7 @@ def plan_shop_action(
     primary_archetype: str,
     cfg: ShopStrategyConfig,
     db: MasterDB,
+    avoid_white_gossypium: bool = True,
 ) -> ShopAction:
     """Select the highest-priority single action in a Mirror Dungeon Shop / Rest Stop."""
     owned_set = set(owned_gift_ids)
@@ -395,18 +423,26 @@ def plan_shop_action(
         return heal_action
 
     reserved = db.reserved_ingredients_for_archetype(primary_archetype, owned_set)
-    desirable_shop = _desirable_buy_candidates(slots, owned_set, reserved, primary_archetype, db)
+    desirable_shop = _desirable_buy_candidates(
+        slots,
+        owned_set,
+        reserved,
+        primary_archetype,
+        db,
+        avoid_white_gossypium=avoid_white_gossypium,
+    )
 
     # 2. Buy EGO Gifts
-    if not cfg.do_not_buy:
-        for _, gid, price, kw in desirable_shop:
-            if price <= spendable:
-                return ShopAction(
-                    kind="buy",
-                    target_id=gid,
-                    keyword=kw or primary_archetype,
-                    reason=f"Buying desirable EGO gift #{gid} (price={price}, reserve={effective_reserve})",
-                )
+    buy_action = _plan_buy(
+        desirable_shop,
+        spendable,
+        effective_reserve,
+        primary_archetype,
+        cfg,
+        avoid_white_gossypium=avoid_white_gossypium,
+    )
+    if buy_action is not None:
+        return buy_action
 
     # 3. Refresh (free keyword -> free normal -> capped paid keyword -> capped paid normal)
     refresh_action = _plan_refresh(shop_state, spendable, primary_archetype, cfg)
@@ -434,7 +470,14 @@ def plan_shop_action(
 
     # 8. Sell
     sell_action = _plan_sell(
-        owned_gift_ids, reserved, desirable_shop, spendable, primary_archetype, cfg, db
+        owned_gift_ids,
+        reserved,
+        desirable_shop,
+        spendable,
+        primary_archetype,
+        cfg,
+        db,
+        avoid_white_gossypium=avoid_white_gossypium,
     )
     if sell_action is not None:
         return sell_action

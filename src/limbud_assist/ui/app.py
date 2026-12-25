@@ -32,15 +32,25 @@ from limbud_assist.bridge.installer import (
     uninstall_bridge_plugin,
 )
 from limbud_assist.bridge.native_bridge import (
+    BattleSkipConfig,
+    ClashDominanceConfig,
+    InstantKillConfig,
     detach_native_bridge,
     ensure_native_bridge_attached,
     get_battle_log_diagnostics,
+    get_battle_skip_status,
+    get_clash_dominance_status,
+    get_instant_kill_status,
     set_battle_log_config,
+    set_battle_skip_config,
+    set_clash_dominance_config,
+    set_instant_kill_config,
 )
 from limbud_assist.config import AppConfig, load_config, save_config
 from limbud_assist.logging_setup import AssistLogger
 from limbud_assist.masterdb.loader import MasterDB
 from limbud_assist.paths import default_cache_dir, default_config_path, default_log_dir
+from limbud_assist.ui.pages_battle import BattleTabPage
 from limbud_assist.ui.pages_main import MainTabPage
 from limbud_assist.ui.pages_mirror import MirrorTabPage
 from limbud_assist.ui.pages_settings import SettingsTabPage, build_coming_soon_page
@@ -54,15 +64,16 @@ from limbud_assist.ui.theme import (
     build_app_qss,
     make_hairline,
 )
-from limbud_assist.ui.widgets import DraggableHeaderBar
+from limbud_assist.ui.widgets import DraggableHeaderBar, escape_qt_mnemonic
 
 NAV_TABS: tuple[str, ...] = (
     "Main",
+    "Battle",
     "Mirror Dungeon",
     "Luxcavation",
     "Refraction Railway",
-    "Reflectorial",
-    "Schemacraft",
+    "Story & Events",
+    "Workflows",
     "Settings",
 )
 
@@ -75,11 +86,11 @@ _COMING_SOON_INFO: dict[str, str] = {
         "Automated Refraction Railway turn-count optimization, EGO resource tracking, "
         "and checkpoint restart logic are planned for an upcoming release."
     ),
-    "Reflectorial": (
+    "Story & Events": (
         "Story and Event stage farming with automatic stage selection and stamina caps "
         "is planned for an upcoming release."
     ),
-    "Schemacraft": (
+    "Workflows": (
         "Custom automation workflow builder for composing reusable Direct Bridge task "
         "sequences is planned for an upcoming release."
     ),
@@ -141,7 +152,7 @@ class RunnerWorker(QThread):
         return self._stop_event.is_set()
 
     def run(self) -> None:
-        """Execute the configured runner task (`daily`, `mirror`, `claim`, or `achievements`)."""
+        """Execute the configured runner task (`daily`, `battle`, `mirror`, `claim`, or `achievements`)."""
         logger = AssistLogger(log_dir=default_log_dir(), on_line=self.log_line.emit)
         base_url = f"http://127.0.0.1:{self.cfg.bridge.port}"
         raw_client = DirectBridgeClient(
@@ -163,6 +174,20 @@ class RunnerWorker(QThread):
 
                 exit_code = int(
                     DailyRoutineRunner(
+                        self.cfg,
+                        client,
+                        self.db,
+                        logger,
+                        on_status=self.status_changed.emit,
+                        pause_check=self._pause_check,
+                        stop_check=self._stop_check,
+                    ).run()
+                )
+            elif self.mode == "battle":
+                from limbud_assist.battle.runner import BattleRunner
+
+                exit_code = int(
+                    BattleRunner(
                         self.cfg,
                         client,
                         self.db,
@@ -227,7 +252,7 @@ class MainWindow(QMainWindow):
         self._worker: RunnerWorker | None = None
         self._active_nav_index = 0
 
-        self.setWindowTitle("LimbudAssist")
+        self.setWindowTitle("RhineLimCom")
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.resize(*DEFAULT_WINDOW_SIZE)
@@ -251,7 +276,7 @@ class MainWindow(QMainWindow):
         shell_layout.setContentsMargins(0, 0, 0, 0)
         shell_layout.setSpacing(0)
 
-        self.header_bar = DraggableHeaderBar("LIMBUDASSIST v0.1.0", self.glass_container)
+        self.header_bar = DraggableHeaderBar("RHINELIMCOM v0.1.0", self.glass_container)
         shell_layout.addWidget(self.header_bar)
 
         body = QHBoxLayout()
@@ -271,14 +296,14 @@ class MainWindow(QMainWindow):
         self.nav_buttons: list[QPushButton] = []
 
         for idx, title in enumerate(NAV_TABS):
-            btn = QPushButton(title, self.nav_panel)
-            is_placeholder = idx in (2, 3, 4, 5)
+            btn = QPushButton(escape_qt_mnemonic(title), self.nav_panel)
+            is_placeholder = idx in (3, 4, 5, 6)
             btn.setObjectName("NavPlaceholderBtn" if is_placeholder else "NavButton")
             btn.setCheckable(True)
             apply_no_focus(btn)
             self.nav_group.addButton(btn, idx)
             self.nav_buttons.append(btn)
-            if idx == 6:
+            if idx == 7:
                 nav_layout.addStretch(1)
                 nav_layout.addWidget(make_hairline("horizontal", self.nav_panel))
                 nav_layout.addSpacing(4)
@@ -295,6 +320,7 @@ class MainWindow(QMainWindow):
 
         self.page_stack = QStackedWidget(self.center_panel)
         self.main_page = MainTabPage(self.page_stack)
+        self.battle_page = BattleTabPage(self.page_stack)
         self.mirror_page = MirrorTabPage(db=self._db, parent=self.page_stack)
         self.luxcavation_page = build_coming_soon_page(
             "Luxcavation", _COMING_SOON_INFO["Luxcavation"], self.page_stack
@@ -303,15 +329,16 @@ class MainWindow(QMainWindow):
             "Refraction Railway", _COMING_SOON_INFO["Refraction Railway"], self.page_stack
         )
         self.reflectorial_page = build_coming_soon_page(
-            "Reflectorial", _COMING_SOON_INFO["Reflectorial"], self.page_stack
+            "Story & Events", _COMING_SOON_INFO["Story & Events"], self.page_stack
         )
         self.schemacraft_page = build_coming_soon_page(
-            "Schemacraft", _COMING_SOON_INFO["Schemacraft"], self.page_stack
+            "Workflows", _COMING_SOON_INFO["Workflows"], self.page_stack
         )
         self.settings_page = SettingsTabPage(self.page_stack)
 
         self.pages: list[QWidget] = [
             self.main_page,
+            self.battle_page,
             self.mirror_page,
             self.luxcavation_page,
             self.railway_page,
@@ -401,6 +428,13 @@ class MainWindow(QMainWindow):
         self.main_page.refresh_requested.connect(self._on_refresh_account_status)
         self.main_page.claim_now_requested.connect(lambda: self._start_runner("claim"))
 
+        self.battle_page.push_battle_log_config_requested.connect(self._on_push_battle_log_config)
+        self.battle_page.refresh_battle_log_diagnostics_requested.connect(
+            self._on_refresh_battle_log_diagnostics
+        )
+        self.battle_page.push_runtime_features_requested.connect(self._on_push_runtime_features)
+        self.battle_page.refresh_runtime_status_requested.connect(self._on_refresh_runtime_status)
+
         self.mirror_page.sync_formations_requested.connect(self._on_sync_formations)
         self.mirror_page.claim_achievements_requested.connect(lambda: self._start_runner("achievements"))
 
@@ -413,10 +447,6 @@ class MainWindow(QMainWindow):
         self.settings_page.uninstall_bridge_requested.connect(self._on_uninstall_bridge)
         self.settings_page.attach_bridge_requested.connect(self._on_attach_bridge)
         self.settings_page.detach_bridge_requested.connect(self._on_detach_bridge)
-        self.settings_page.push_battle_log_config_requested.connect(self._on_push_battle_log_config)
-        self.settings_page.refresh_battle_log_diagnostics_requested.connect(
-            self._on_refresh_battle_log_diagnostics
-        )
 
     def select_nav_tab(self, index: int) -> None:
         """Switch center stacked page, nav button highlight, and context-aware Start CTA."""
@@ -434,16 +464,20 @@ class MainWindow(QMainWindow):
             self.start_btn.setText("Start Daily Routine")
             self.start_btn.setEnabled(not running)
         elif self._active_nav_index == 1:
+            self.start_btn.setText("Start Auto Battle")
+            self.start_btn.setEnabled(not running)
+        elif self._active_nav_index == 2:
             self.start_btn.setText("Start Mirror Dungeon")
             self.start_btn.setEnabled(not running)
         else:
-            self.start_btn.setText("Unavailable on This Tab")
+            self.start_btn.setText("Start")
             self.start_btn.setEnabled(False)
 
     def load_from_config(self, cfg: AppConfig) -> None:
         """Populate every UI page from `cfg`."""
         self._cfg = cfg
         self.main_page.load_from_config(cfg)
+        self.battle_page.load_from_config(cfg)
         self.mirror_page.load_from_config(cfg)
         self.settings_page.load_from_config(cfg)
 
@@ -453,12 +487,15 @@ class MainWindow(QMainWindow):
         snapshot.mirror.reward_card_priority = list(self._cfg.mirror.reward_card_priority)
         snapshot.mirror.observe_gift_ids = list(self._cfg.mirror.observe_gift_ids)
         snapshot.mirror.encounter_weights = dict(self._cfg.mirror.encounter_weights)
+        snapshot.battle = replace(self._cfg.battle)
+        snapshot.battle_runtime = replace(self._cfg.battle_runtime)
         snapshot.battle_log = replace(
             self._cfg.battle_log,
             enabled_transforms=list(self._cfg.battle_log.enabled_transforms),
         )
 
         self.main_page.apply_to_config(snapshot)
+        self.battle_page.apply_to_config(snapshot)
         self.mirror_page.apply_to_config(snapshot)
         self.settings_page.apply_to_config(snapshot)
         self._cfg = snapshot
@@ -481,6 +518,8 @@ class MainWindow(QMainWindow):
         if self._active_nav_index == 0:
             self._start_runner("daily")
         elif self._active_nav_index == 1:
+            self._start_runner("battle")
+        elif self._active_nav_index == 2:
             self._start_runner("mirror")
 
     def _start_runner(self, mode: str) -> None:
@@ -524,6 +563,14 @@ class MainWindow(QMainWindow):
             self.main_page.update_account_status(account)
             if isinstance(account.get("achievements"), dict):
                 self.mirror_page.update_achievement_status(account["achievements"])
+            elif isinstance(account.get("mirrorDungeon"), dict):
+                self.mirror_page.update_achievement_status(account["mirrorDungeon"])
+            try:
+                mirror_state = client.get_mirror_state()
+            except BridgeError:
+                mirror_state = None
+            if isinstance(mirror_state, dict) and isinstance(mirror_state.get("achievement"), dict):
+                self.mirror_page.update_achievement_status(mirror_state["achievement"])
             self.header_bar.set_status("BRIDGE: ONLINE", ok=True)
             self._logger.info("Bridge", "Refreshed live account status.")
         except BridgeError as exc:
@@ -537,10 +584,14 @@ class MainWindow(QMainWindow):
         client = self._make_client(cfg)
         try:
             roster = client.get_roster()
-            formations = roster.get("formations", [])
-            if isinstance(formations, list):
-                self.mirror_page.update_formations(formations)
-                self._logger.info("Bridge", f"Synced {len(formations)} formation(s) from game.")
+            if isinstance(roster, dict):
+                self.mirror_page.update_formations_from_roster(roster)
+                formations = roster.get("formations", [])
+                count = len(formations) if isinstance(formations, list) else 0
+                self._logger.info("Bridge", f"Synced {count} formation(s) from game.")
+            elif isinstance(roster, list):
+                self.mirror_page.update_formations_from_roster(roster)
+                self._logger.info("Bridge", f"Synced {len(roster)} formation(s) from game.")
             self.header_bar.set_status("BRIDGE: ONLINE", ok=True)
         except BridgeError as exc:
             self.header_bar.set_status("BRIDGE: OFFLINE", ok=False)
@@ -572,7 +623,7 @@ class MainWindow(QMainWindow):
             components = health.get("components")
             detector = components.get("speedHackDetector") if isinstance(components, dict) else None
             tripped = bool(detector.get("isCheatDetected", False)) if isinstance(detector, dict) else False
-            self.header_bar.set_status("BRIDGE: ACTK ALERT" if tripped else "BRIDGE: ONLINE", ok=not tripped)
+            self.header_bar.set_status("BRIDGE: SAFETY ALERT" if tripped else "BRIDGE: ONLINE", ok=not tripped)
             self._logger.info("Bridge", f"Health OK (scene={health.get('engine', {}).get('activeScene', {}).get('name', '?')}).")
         except BridgeError as exc:
             self.settings_page.update_health_status(None, error="OFFLINE")
@@ -654,7 +705,7 @@ class MainWindow(QMainWindow):
             bridge_url=f"http://127.0.0.1:{cfg.bridge.port}",
             timeout_sec=cfg.bridge.dispatch_timeout_sec,
         )
-        self.settings_page.update_battle_log_push_status(res)
+        self.battle_page.update_battle_log_push_status(res)
         if res.ok:
             self._logger.info("BattleLog", res.message)
         else:
@@ -666,11 +717,169 @@ class MainWindow(QMainWindow):
             bridge_url=f"http://127.0.0.1:{cfg.bridge.port}",
             timeout_sec=cfg.bridge.dispatch_timeout_sec,
         )
-        self.settings_page.update_battle_log_diagnostics(res)
+        self.battle_page.update_battle_log_diagnostics(res)
         if res.ok:
             self._logger.info("BattleLog", res.message)
         else:
             self._logger.error("BattleLog", res.message)
+
+    def _on_push_runtime_features(self) -> None:
+        cfg = self.to_config()
+        br = cfg.battle_runtime
+        bridge_url = f"http://127.0.0.1:{cfg.bridge.port}"
+        timeout = cfg.bridge.dispatch_timeout_sec
+
+        skip_res = set_battle_skip_config(
+            BattleSkipConfig(
+                enabled=br.battle_skip_enabled,
+                target_timescale=br.battle_skip_time_scale,
+            ),
+            bridge_url=bridge_url,
+            timeout_sec=timeout,
+        )
+        ik_res = set_instant_kill_config(
+            InstantKillConfig(
+                enabled=br.instant_kill_enabled,
+                enemies_only=br.instant_kill_enemies_only,
+                respect_immortal=br.instant_kill_respect_immortal,
+            ),
+            bridge_url=bridge_url,
+            timeout_sec=timeout,
+        )
+        cd_res = set_clash_dominance_config(
+            ClashDominanceConfig(
+                enabled=br.clash_dominance_enabled,
+                min_margin=br.clash_dominance_min_margin,
+                max_power_cap=br.clash_dominance_max_power,
+            ),
+            bridge_url=bridge_url,
+            timeout_sec=timeout,
+        )
+
+        skip_txt = (
+            f"{'ON' if br.battle_skip_enabled else 'OFF'} ({br.battle_skip_time_scale:.2f}x)"
+            if skip_res.ok
+            else skip_res.status
+        )
+        ik_txt = (
+            f"{'ON' if br.instant_kill_enabled else 'OFF'}"
+            f"{' DRIFT' if ik_res.drift_detected else ''}"
+            if ik_res.ok
+            else ik_res.status
+        )
+        cd_txt = (
+            f"{'ON' if br.clash_dominance_enabled else 'OFF'}"
+            f"{' DRIFT' if cd_res.drift_detected else ''}"
+            if cd_res.ok
+            else cd_res.status
+        )
+        guard_summary = (
+            f"Battle Speed: {skip_txt} | One-Shot Enemies: {ik_txt} | Clash Dominance: {cd_txt}"
+        )
+
+        all_ok = skip_res.ok and ik_res.ok and cd_res.ok
+        any_drift = ik_res.drift_detected or cd_res.drift_detected
+        if all_ok and not any_drift:
+            any_enabled = (
+                br.battle_skip_enabled or br.instant_kill_enabled or br.clash_dominance_enabled
+            )
+            tone = "ok" if any_enabled else "idle"
+            toast = f"Applied runtime features — {guard_summary}"
+            self._logger.info("Runtime", toast)
+        elif any_drift:
+            tone = "error"
+            toast = f"Runtime features drift detected — {guard_summary}"
+            self._logger.error("Runtime", toast)
+        else:
+            errors = [
+                f"{name}: {res.message}"
+                for name, res in (
+                    ("Battle Speed", skip_res),
+                    ("One-Shot Enemies", ik_res),
+                    ("Clash Dominance", cd_res),
+                )
+                if not res.ok
+            ]
+            all_soft = all(
+                res.ok or res.status in ("unsupported", "unreachable")
+                for res in (skip_res, ik_res, cd_res)
+            )
+            tone = "warn" if all_soft else "error"
+            toast = f"Runtime push partial/offline — {'; '.join(errors)}"
+            self._logger.error("Runtime", toast)
+
+        self.battle_page.update_runtime_features_status(toast, tone)
+        self.battle_page.update_runtime_guard_summary(guard_summary)
+
+    def _on_refresh_runtime_status(self) -> None:
+        cfg = self.to_config()
+        bridge_url = f"http://127.0.0.1:{cfg.bridge.port}"
+        timeout = cfg.bridge.dispatch_timeout_sec
+
+        skip_res = get_battle_skip_status(bridge_url=bridge_url, timeout_sec=timeout)
+        ik_res = get_instant_kill_status(bridge_url=bridge_url, timeout_sec=timeout)
+        cd_res = get_clash_dominance_status(bridge_url=bridge_url, timeout_sec=timeout)
+
+        if skip_res.ok:
+            skip_cfg = skip_res.config if isinstance(skip_res.config, dict) else {}
+            skip_on = bool(skip_cfg.get("enabled", False))
+            scale_txt = (
+                f" {skip_res.active_timescale:.2f}x"
+                if skip_res.active_timescale is not None
+                else ""
+            )
+            skip_txt = f"{'ON' if skip_on else 'OFF'}{scale_txt}"
+        else:
+            skip_txt = skip_res.status
+
+        if ik_res.ok:
+            ik_cfg = ik_res.config if isinstance(ik_res.config, dict) else {}
+            ik_on = bool(ik_cfg.get("enabled", False))
+            ik_hook = "hooked" if ik_res.hook_installed else "unhooked"
+            ik_drift = " DRIFT" if ik_res.drift_detected else ""
+            ik_txt = (
+                f"{'ON' if ik_on else 'OFF'} ({ik_hook}, "
+                f"boosted={ik_res.hits_boosted}, fc={ik_res.hits_fail_closed}{ik_drift})"
+            )
+        else:
+            ik_txt = ik_res.status
+
+        if cd_res.ok:
+            cd_cfg = cd_res.config if isinstance(cd_res.config, dict) else {}
+            cd_on = bool(cd_cfg.get("enabled", False))
+            cd_hook = "hooked" if cd_res.hook_installed else "unhooked"
+            cd_drift = " DRIFT" if cd_res.drift_detected else ""
+            cd_txt = (
+                f"{'ON' if cd_on else 'OFF'} ({cd_hook}, "
+                f"overridden={cd_res.clashes_overridden}, fc={cd_res.clashes_fail_closed}{cd_drift})"
+            )
+        else:
+            cd_txt = cd_res.status
+
+        guard_summary = (
+            f"Battle Speed: {skip_txt} | One-Shot Enemies: {ik_txt} | Clash Dominance: {cd_txt}"
+        )
+        any_drift = ik_res.drift_detected or cd_res.drift_detected
+        all_ok = skip_res.ok and ik_res.ok and cd_res.ok
+        all_soft = all(
+            res.ok or res.status in ("unsupported", "unreachable")
+            for res in (skip_res, ik_res, cd_res)
+        )
+        if any_drift:
+            tone = "error"
+            self._logger.error("Runtime", guard_summary)
+        elif all_ok:
+            tone = "ok"
+            self._logger.info("Runtime", guard_summary)
+        elif all_soft:
+            tone = "warn"
+            self._logger.warning("Runtime", f"Runtime guard status partial/offline: {guard_summary}")
+        else:
+            tone = "error"
+            self._logger.error("Runtime", f"Runtime guard status failed: {guard_summary}")
+
+        self.battle_page.update_runtime_features_status(guard_summary, tone)
+        self.battle_page.update_runtime_guard_summary(guard_summary)
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
         if self._worker is not None and self._worker.isRunning():
@@ -681,7 +890,7 @@ class MainWindow(QMainWindow):
 
 
 def launch_ui(config_path: Path | None = None) -> int:
-    """Launch the PySide6 LimbudAssist desktop application."""
+    """Launch the PySide6 RhineLimCom desktop application."""
     app = QApplication.instance()
     if app is None:
         app = QApplication(sys.argv)

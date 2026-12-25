@@ -7,6 +7,7 @@ import inspect
 import time
 from typing import Any
 
+from limbud_assist.battle.combat import CombatPolicy, execute_battle_tick
 from limbud_assist.bridge.client import BridgeBusyError, BridgeError, SpeedHackTrippedError
 from limbud_assist.config import AppConfig, TeamProfile
 from limbud_assist.logging_setup import AssistLogger
@@ -20,8 +21,6 @@ from limbud_assist.mirror.policies import (
     choose_mounting_trial,
     choose_start_buffs,
     choose_theme_pack,
-    evaluate_clash_guard,
-    evaluate_ego_policy,
     evaluate_md_exit_reward,
 )
 from limbud_assist.mirror.shop import plan_shop_action
@@ -390,6 +389,8 @@ class MirrorDungeonRunner:
         self._start_buffs_selected_for_run: bool = False
         self._formation_start_clicks: int = 0
         self._last_formation_start_ts: float = 0.0
+        self._formation_clear_counts: dict[tuple[int, int], int] = {}
+        self._formation_stall_state: dict[tuple[int, int], tuple[tuple[int, ...], int]] = {}
 
     def _in_proc_confirm_cooldown(self, proc_key: tuple[int, int, int, tuple[int, ...]]) -> bool:
         if self.poll_interval_sec <= 0.0 or self._last_proc_confirm is None:
@@ -489,7 +490,226 @@ class MirrorDungeonRunner:
                 kwargs["fallback_y"] = int(target_y)
         return self.client.click_button(**kwargs)
 
-    def _handle_ui_overlays(self, ui_payload: dict[str, Any] | None = None) -> bool:
+    def _configure_dungeon_formation(
+        self,
+        mirror: dict[str, Any] | None,
+        team: TeamProfile,
+        ui_payload: dict[str, Any] | None = None,
+    ) -> bool:
+        """Configure MD_DungeonFormation participants dynamically or fall back to StartBattle."""
+        formation = mirror.get("formation") if isinstance(mirror, dict) else None
+        raw_units = formation.get("units") if isinstance(formation, dict) else None
+        if not isinstance(formation, dict) or formation.get("active") is not True or not isinstance(raw_units, list) or not raw_units:
+            buttons = ui_payload.get("buttons") if isinstance(ui_payload, dict) else None
+            if not isinstance(buttons, list):
+                return False
+            formation_btn = self._find_live_ui_button(ui_payload, "dungeonformationuipanel", "[button]startbattle")
+            if formation_btn is None:
+                return False
+            if self._in_async_transition_cooldown():
+                return True
+            if self.poll_interval_sec > 0.0 and self._formation_start_clicks > 0:
+                cooldown = min(8.0, 2.5 + 1.5 * (self._formation_start_clicks - 1))
+                if (time.monotonic() - self._last_formation_start_ts) < cooldown:
+                    return True
+            self.logger.info("MD", "MD_DungeonFormation detected; starting battle.")
+            self._formation_start_clicks += 1
+            self._last_formation_start_ts = time.monotonic()
+            self.client.click_button(path=str(formation_btn.get("path", "")), text="To Battle!")
+            self._after_async_transition_click()
+            return True
+
+        floor = _extract_int(mirror, "currentFloor", "floor", "floorNumber", "floor_number", default=1)
+        node_id = _extract_int(mirror, "currentNodeId", "current_node_id", "currentNode", default=-1)
+        stage_key = (floor, node_id)
+
+        max_p = max(1, _extract_int(formation, "maxParticipants", "max_participants", default=1))
+        min_p = max(1, min(max_p, _extract_int(formation, "minParticipants", "min_participants", default=1)))
+        if team.deploy_mode == "fixed":
+            target_count = max(min_p, min(int(team.deploy_count), max_p))
+        else:
+            target_count = max_p
+
+        available_units: list[tuple[int, int, dict[str, Any]]] = []
+        unit_by_cid: dict[int, dict[str, Any]] = {}
+        for idx, unit in enumerate(raw_units):
+            if not isinstance(unit, dict):
+                continue
+            cid = _extract_int(unit, "characterId", "character_id", "sinnerId", "sinner_id", "id", default=0)
+            if cid <= 0:
+                continue
+            is_dead = bool(unit.get("isDead") or unit.get("is_dead"))
+            is_banned = bool(unit.get("isBanned") or unit.get("is_banned"))
+            is_non_clickable = bool(unit.get("isNonClickable") or unit.get("is_non_clickable"))
+            if is_dead or is_banned or is_non_clickable:
+                continue
+            if cid not in unit_by_cid:
+                unit_by_cid[cid] = unit
+                unit_idx = _extract_int(unit, "index", default=idx)
+                available_units.append((unit_idx, cid, unit))
+
+        if not unit_by_cid:
+            return False
+
+        available_units.sort(key=lambda item: (item[0], item[1]))
+
+        must_raw = formation.get("mustIncludeIds") or formation.get("must_include_ids") or []
+        desired_order: list[int] = []
+        seen: set[int] = set()
+        if isinstance(must_raw, (list, tuple)):
+            for raw_id in must_raw:
+                if isinstance(raw_id, bool):
+                    continue
+                try:
+                    cid = int(raw_id)
+                except (TypeError, ValueError):
+                    continue
+                if cid in unit_by_cid and cid not in seen:
+                    desired_order.append(cid)
+                    seen.add(cid)
+
+        preferred_order = team.sinner_order if team.sinner_order else list(range(1, 13))
+        for cid in preferred_order:
+            if cid in unit_by_cid and cid not in seen:
+                desired_order.append(cid)
+                seen.add(cid)
+
+        for _, cid, _ in available_units:
+            if cid not in seen:
+                desired_order.append(cid)
+                seen.add(cid)
+
+        desired_order = desired_order[:target_count]
+        if not desired_order:
+            return False
+
+        participating = [
+            unit for unit in raw_units if isinstance(unit, dict) and unit.get("isParticipated") is True
+        ]
+        participating.sort(
+            key=lambda u: (
+                _extract_int(u, "participateOrder", "participate_order", default=0),
+                _extract_int(u, "index", default=0),
+            )
+        )
+        current_order = [
+            _extract_int(u, "characterId", "character_id", "sinnerId", "sinner_id", "id", default=0)
+            for u in participating
+        ]
+
+        start_path = _extract_str(formation, "startButtonPath", "start_button_path")
+        if not start_path:
+            start_path = self._resolve_ui_button_path(
+                (
+                    "DungeonFormationUIPanel (Ver 2.0)/[Script]EnterManager/[Button]StartBattle",
+                    "DungeonFormationUIPanel/[Button]StartBattle",
+                    "[Button]StartBattle",
+                ),
+                "DungeonFormationUIPanel (Ver 2.0)/[Script]EnterManager/[Button]StartBattle",
+                ui_payload=ui_payload,
+            )
+        is_confirm_clickable = formation.get("isConfirmClickable", formation.get("is_confirm_clickable"))
+
+        def _click_start() -> bool:
+            if self._in_async_transition_cooldown():
+                return True
+            if self.poll_interval_sec > 0.0 and self._formation_start_clicks > 0:
+                cooldown = min(8.0, 2.5 + 1.5 * (self._formation_start_clicks - 1))
+                if (time.monotonic() - self._last_formation_start_ts) < cooldown:
+                    return True
+            self._formation_clear_counts.pop(stage_key, None)
+            self._formation_stall_state.pop(stage_key, None)
+            self.logger.info(
+                "MD",
+                f"MD_DungeonFormation: starting battle with participants {current_order} (target={desired_order}).",
+            )
+            self._formation_start_clicks += 1
+            self._last_formation_start_ts = time.monotonic()
+            self.client.click_button(path=start_path, text="To Battle!")
+            self._after_async_transition_click()
+            return True
+
+        if current_order == desired_order and is_confirm_clickable is not False:
+            return _click_start()
+
+        current_fp = tuple(current_order)
+        prev_fp, stall_count = self._formation_stall_state.get(stage_key, (None, 0))
+        if prev_fp == current_fp:
+            stall_count += 1
+        else:
+            stall_count = 1
+        self._formation_stall_state[stage_key] = (current_fp, stall_count)
+
+        if stall_count > 3:
+            self.logger.warning(
+                "MD",
+                f"MD_DungeonFormation: formation adjustment hit retry cap (3) at {current_order}; falling back.",
+            )
+            if is_confirm_clickable is not False and current_order:
+                return _click_start()
+            return False
+
+        selected_count = _extract_int(formation, "selectedCount", "selected_count", default=len(current_order))
+        clear_path = _extract_str(formation, "clearButtonPath", "clear_button_path")
+        is_valid_prefix = (
+            len(current_order) <= len(desired_order)
+            and current_order == desired_order[: len(current_order)]
+            and selected_count == len(current_order)
+        )
+
+        if not is_valid_prefix and selected_count > 0 and clear_path:
+            clears = self._formation_clear_counts.get(stage_key, 0)
+            if clears >= 3:
+                self.logger.warning(
+                    "MD",
+                    "MD_DungeonFormation: clear attempts reached cap (3); falling back to StartBattle.",
+                )
+                if is_confirm_clickable is not False and current_order:
+                    return _click_start()
+                return False
+            self._formation_clear_counts[stage_key] = clears + 1
+            self.logger.info(
+                "MD",
+                f"MD_DungeonFormation: clearing mismatched selection {current_order} (desired={desired_order}).",
+            )
+            self.client.click_button(path=clear_path, text="Clear")
+            return True
+
+        next_cid: int | None = None
+        if len(current_order) < len(desired_order) and current_order == desired_order[: len(current_order)]:
+            next_cid = desired_order[len(current_order)]
+        else:
+            current_set = set(current_order)
+            for cid in desired_order:
+                if cid not in current_set:
+                    next_cid = cid
+                    break
+
+        if next_cid is not None:
+            unit = unit_by_cid[next_cid]
+            bpath = _extract_str(unit, "buttonPath", "button_path") or f"DungeonFormationUIPanel/Unit_{next_cid}"
+            cx = _extract_int(unit, "centerX", "center_x", default=0)
+            cy = _extract_int(unit, "centerY", "center_y", default=0)
+            self.logger.info("MD", f"MD_DungeonFormation: selecting Sinner #{next_cid} at ({cx}, {cy}).")
+            self._click_button_with_coords(
+                bpath,
+                f"Sinner_{next_cid}",
+                target_x=cx if cx > 0 or cy > 0 else None,
+                target_y=cy if cx > 0 or cy > 0 else None,
+            )
+            return True
+
+        if is_confirm_clickable is not False:
+            return _click_start()
+        return False
+
+    def _handle_ui_overlays(
+        self,
+        ui_payload: dict[str, Any] | None = None,
+        *,
+        mirror: dict[str, Any] | None = None,
+        team: TeamProfile | None = None,
+    ) -> bool:
         """Handle transient UI overlays (NetworkError, EgoGiftInfoPopup, ReEntry, StageInfo, DungeonFormation).
 
         Returns True if an overlay action was dispatched and the loop should wait for the next poll.
@@ -505,9 +725,8 @@ class MirrorDungeonRunner:
         if not isinstance(ui, dict):
             return False
 
-        buttons = ui.get("buttons")
-        if not isinstance(buttons, list) or not buttons:
-            return False
+        raw_buttons = ui.get("buttons")
+        buttons = raw_buttons if isinstance(raw_buttons, list) else []
 
         def _find_btn(*needles: str) -> dict[str, Any] | None:
             lows = tuple(n.lower() for n in needles if n)
@@ -519,111 +738,112 @@ class MirrorDungeonRunner:
                     return btn
             return None
 
-        retry_btn = _find_btn("[rect]errorui", "[button]retry")
-        if retry_btn is not None:
-            self.logger.warning("MD", "NetworkErrorPopup detected; clicking Retry.")
-            self.client.click_button(path=str(retry_btn.get("path", "")), text="Retry")
-            return True
-
-        if _detect_fatal_error_popup(ui):
-            self._fatal_error_detected = True
-            self.logger.error(
-                "MD",
-                "Non-retryable Limbus ErrorUI detected; pausing safely without clicking Quit.",
-            )
-            self._emit_status("PAUSED · ERROR UI")
-            return True
-
-        gift_info_btn = _find_btn("egogiftinfopopup/mainpanel", "[button]thickblackbase")
-        if gift_info_btn is None:
-            gift_info_btn = _find_btn("egogiftinfopopup", "thickblackbase")
-        if gift_info_btn is not None:
-            self.logger.info("MD", "Dismissing EgoGiftInfoPopup.")
-            self.client.click_button(path=str(gift_info_btn.get("path", "")), text="")
-            return True
-
-        bp_exp_btn = _find_btn("battlepasslevelexppopup", "button_typea_ok")
-        if bp_exp_btn is None:
-            bp_exp_btn = _find_btn("battlepasslevelexppopup", "[button]confirm")
-        if bp_exp_btn is not None:
-            self.logger.info("MD", "BattlePassLevelExpPopup detected; clicking Confirm.")
-            self.client.click_button(path=str(bp_exp_btn.get("path", "")), text="Confirm")
-            return True
-
-        elem_list_btn = _find_btn("elementlistpopup", "button_typea_ok")
-        if elem_list_btn is None:
-            elem_list_btn = _find_btn("elementlistuipopup", "[button]confirm")
-        if elem_list_btn is not None:
-            self.logger.info("MD", "ElementListPopup detected; clicking Confirm.")
-            self.client.click_button(path=str(elem_list_btn.get("path", "")), text="Confirm")
-            return True
-
-        battle_result_btn = _find_btn("battleresultpanel_renewal", "button_ok")
-        if battle_result_btn is not None:
-            self.logger.info("MD", "BattleResultPanel_renewal detected; clicking Confirm.")
-            self.client.click_button(path=str(battle_result_btn.get("path", "")), text="Confirm")
-            return True
-
-        active_panels = ui.get("activePanels") if isinstance(ui.get("activePanels"), list) else []
-        reward_modal_tokens = (
-            "mirrordungeonrewardpopup",
-            "textokpopup",
-            "elementlistpopup",
-            "elementlistuipopup",
-            "battlepasslevelexppopup",
-        )
-        reward_modal_open = any(
-            isinstance(b, dict)
-            and b.get("interactable", True) is not False
-            and any(tok in str(b.get("path", "") or "").lower() for tok in reward_modal_tokens)
-            for b in buttons
-        ) or any(
-            isinstance(p, dict)
-            and p.get("isOpened", True) is not False
-            and any(
-                tok in str(p.get("typeName", "") or "").lower()
-                or tok in str(p.get("path", "") or "").lower()
-                for tok in reward_modal_tokens
-            )
-            for p in active_panels
-        )
-        if not reward_modal_open:
-            finished_btn = _find_btn("mirrordungeonfinishedpanel", "[button]confirm")
-            if finished_btn is not None:
-                self.logger.info("MD", "MirrorDungeonFinishedPanel detected; clicking Claim Rewards.")
-                self.client.click_button(path=str(finished_btn.get("path", "")), text="Claim Rewards")
+        if buttons:
+            retry_btn = _find_btn("[rect]errorui", "[button]retry")
+            if retry_btn is not None:
+                self.logger.warning("MD", "NetworkErrorPopup detected; clicking Retry.")
+                self.client.click_button(path=str(retry_btn.get("path", "")), text="Retry")
                 return True
 
-        reentry_btn = _find_btn("[script]reentrypanel", "[button]confirmreenter")
-        if reentry_btn is not None:
-            if self._in_async_transition_cooldown():
+            if _detect_fatal_error_popup(ui):
+                self._fatal_error_detected = True
+                self.logger.error(
+                    "MD",
+                    "Non-retryable Limbus ErrorUI detected; pausing safely without clicking Quit.",
+                )
+                self._emit_status("PAUSED · ERROR UI")
                 return True
-            self.logger.info("MD", "MD_ReEntryPopup detected; resuming suspended run.")
-            self.client.click_button(path=str(reentry_btn.get("path", "")), text="Resume")
-            self._after_async_transition_click()
-            return True
+
+            gift_info_btn = _find_btn("egogiftinfopopup/mainpanel", "[button]thickblackbase")
+            if gift_info_btn is None:
+                gift_info_btn = _find_btn("egogiftinfopopup", "thickblackbase")
+            if gift_info_btn is not None:
+                self.logger.info("MD", "Dismissing EgoGiftInfoPopup.")
+                self.client.click_button(path=str(gift_info_btn.get("path", "")), text="")
+                return True
+
+            bp_exp_btn = _find_btn("battlepasslevelexppopup", "button_typea_ok")
+            if bp_exp_btn is None:
+                bp_exp_btn = _find_btn("battlepasslevelexppopup", "[button]confirm")
+            if bp_exp_btn is not None:
+                self.logger.info("MD", "BattlePassLevelExpPopup detected; clicking Confirm.")
+                self.client.click_button(path=str(bp_exp_btn.get("path", "")), text="Confirm")
+                return True
+
+            elem_list_btn = _find_btn("elementlistpopup", "button_typea_ok")
+            if elem_list_btn is None:
+                elem_list_btn = _find_btn("elementlistuipopup", "[button]confirm")
+            if elem_list_btn is not None:
+                self.logger.info("MD", "ElementListPopup detected; clicking Confirm.")
+                self.client.click_button(path=str(elem_list_btn.get("path", "")), text="Confirm")
+                return True
+
+            battle_result_btn = _find_btn("battleresultpanel_renewal", "button_ok")
+            if battle_result_btn is not None:
+                self.logger.info("MD", "BattleResultPanel_renewal detected; clicking Confirm.")
+                self.client.click_button(path=str(battle_result_btn.get("path", "")), text="Confirm")
+                return True
+
+            active_panels = ui.get("activePanels") if isinstance(ui.get("activePanels"), list) else []
+            reward_modal_tokens = (
+                "mirrordungeonrewardpopup",
+                "textokpopup",
+                "elementlistpopup",
+                "elementlistuipopup",
+                "battlepasslevelexppopup",
+            )
+            reward_modal_open = any(
+                isinstance(b, dict)
+                and b.get("interactable", True) is not False
+                and any(tok in str(b.get("path", "") or "").lower() for tok in reward_modal_tokens)
+                for b in buttons
+            ) or any(
+                isinstance(p, dict)
+                and p.get("isOpened", True) is not False
+                and any(
+                    tok in str(p.get("typeName", "") or "").lower()
+                    or tok in str(p.get("path", "") or "").lower()
+                    for tok in reward_modal_tokens
+                )
+                for p in active_panels
+            )
+            if not reward_modal_open:
+                finished_btn = _find_btn("mirrordungeonfinishedpanel", "[button]confirm")
+                if finished_btn is not None:
+                    self.logger.info("MD", "MirrorDungeonFinishedPanel detected; clicking Claim Rewards.")
+                    self.client.click_button(path=str(finished_btn.get("path", "")), text="Claim Rewards")
+                    return True
+
+            reentry_btn = _find_btn("[script]reentrypanel", "[button]confirmreenter")
+            if reentry_btn is not None:
+                if self._in_async_transition_cooldown():
+                    return True
+                self.logger.info("MD", "MD_ReEntryPopup detected; resuming suspended run.")
+                self.client.click_button(path=str(reentry_btn.get("path", "")), text="Resume")
+                self._after_async_transition_click()
+                return True
 
         scene_low = str(ui.get("scene", "") or "").strip().lower()
         if not scene_low or "mirrordungeon" in scene_low:
-            formation_btn = _find_btn("dungeonformationuipanel", "[button]startbattle")
-            if formation_btn is not None:
-                if self._in_async_transition_cooldown():
+            formation_state = mirror.get("formation") if isinstance(mirror, dict) else None
+            has_active_formation = (
+                isinstance(formation_state, dict)
+                and formation_state.get("active") is True
+                and isinstance(formation_state.get("units"), list)
+                and bool(formation_state.get("units"))
+            )
+            if has_active_formation:
+                if self._configure_dungeon_formation(mirror, team or TeamProfile(), ui):
                     return True
-                if self.poll_interval_sec > 0.0 and self._formation_start_clicks > 0:
-                    cooldown = min(8.0, 2.5 + 1.5 * (self._formation_start_clicks - 1))
-                    if (time.monotonic() - self._last_formation_start_ts) < cooldown:
-                        return True
-                self.logger.info("MD", "MD_DungeonFormation detected; starting battle.")
-                self._formation_start_clicks += 1
-                self._last_formation_start_ts = time.monotonic()
-                self.client.click_button(path=str(formation_btn.get("path", "")), text="To Battle!")
-                self._after_async_transition_click()
-                return True
+
+            formation_btn = _find_btn("dungeonformationuipanel", "[button]startbattle") if buttons else None
+            if formation_btn is not None:
+                return self._configure_dungeon_formation(mirror, team or TeamProfile(), ui)
             self._formation_start_clicks = 0
             self._last_formation_start_ts = 0.0
 
-            stage_info_btn = _find_btn("stageinfoui", "[button]enterbutton")
-            if stage_info_btn is None:
+            stage_info_btn = _find_btn("stageinfoui", "[button]enterbutton") if buttons else None
+            if stage_info_btn is None and buttons:
                 stage_info_btn = _find_btn("[button]enterbutton")
             if stage_info_btn is not None:
                 if self._in_async_transition_cooldown():
@@ -933,6 +1153,12 @@ class MirrorDungeonRunner:
                 and "egogiftdescription_selectcategorypanel" in str(btn.get("path", "") or "").lower()
                 and "/[text]description" not in str(btn.get("path", "") or "").lower()
             ]
+            if self.cfg.mirror.avoid_white_gossypium:
+                gift_toggles = [
+                    btn
+                    for btn in gift_toggles
+                    if "white gossypium" not in str(btn.get("text", "") or "").lower()
+                ]
             if gift_toggles:
                 gift_btn = gift_toggles[0]
                 gx = _extract_int(gift_btn, "centerX", "center_x", default=0)
@@ -2038,6 +2264,12 @@ class MirrorDungeonRunner:
             effective_shop_state["keywordRefreshesUsed"] = shop_usage["keyword"]
         if "normalRefreshesUsed" not in effective_shop_state and "normal_refreshes_used" not in effective_shop_state:
             effective_shop_state["normalRefreshesUsed"] = shop_usage["normal"]
+        if (
+            "giftLevels" not in effective_shop_state
+            and "gift_levels" not in effective_shop_state
+            and isinstance(mirror.get("ownedGiftLevels"), dict)
+        ):
+            effective_shop_state["giftLevels"] = mirror["ownedGiftLevels"]
         owned_list = _extract_int_list(
             mirror.get("ownedGifts") or mirror.get("owned_gifts") or mirror.get("ownedGiftIds") or []
         )
@@ -2053,6 +2285,7 @@ class MirrorDungeonRunner:
                 team.primary_archetype,
                 self.cfg.mirror.shop,
                 self.db,
+                avoid_white_gossypium=self.cfg.mirror.avoid_white_gossypium,
             )
 
         # 1b. Handle Season 5 Fusion / Enhance / Heal sub-modals when active.
@@ -2859,104 +3092,45 @@ class MirrorDungeonRunner:
         self.client.click_button(path=proceed_path, text="Proceed")
 
     def _handle_battle(self, team: TeamProfile, floor: int, *, is_boss: bool = False) -> str | None:
-        """Handle one combat poll tick. Returns 'paused_abort'/'defeat' or None."""
+        """Handle one combat poll tick. Returns 'stopped'/'defeat' or None."""
         self._emit_status(f"MD F{floor} · COMBAT")
-        battle = self.client.get_battle_state()
-        b_phase = _extract_str(battle, "phase", "stagePhase", "stage_phase", default="").upper()
-        b_round = _extract_int(battle, "round", "roundNumber", "round_number", default=1)
-        stage_type = _extract_str(battle, "stageType", "stage_type", default="").upper()
-        effective_is_boss = is_boss or ("BOSS" in stage_type) or (battle.get("isBoss") is True)
-
-        if b_phase == "WAIT_COMMAND":
-            auto_mode = team.combat_auto_mode or self.cfg.mirror.combat_auto_mode
-            self.client.battle_auto(auto_mode, start_battle=False)
-
-            if team.round1_defense_for_solo and b_round == 1:
-                allies = battle.get("allies") or []
-                for ally in allies:
-                    if isinstance(ally, dict):
-                        sid = _extract_int(ally, "sinnerId", "sinner_id", "unitId", "unit_id", "id", default=0)
-                        if sid > 0:
-                            self.logger.info("Combat", f"Round-1 solo defense for sinner {sid}.")
-                            self.client.battle_action("defense", sinner_id=sid)
-                self.client.battle_auto("none", start_battle=True)
-                return None
-
-            ego_actions = evaluate_ego_policy(
-                battle,
-                self.cfg.mirror.ego_policy,
-                is_boss=effective_is_boss,
+        if self.cfg.mirror.use_shared_battle_config:
+            b = self.cfg.battle
+            policy = CombatPolicy(
+                strategy=b.strategy,
+                combat_auto_mode=b.combat_auto_mode,
+                clash_guard=b.clash_guard,
+                ego_policy=b.ego_policy,
+                round1_defense_for_solo=b.round1_defense_for_solo,
+                handle_abnormality_events=b.handle_abnormality_events,
+                avoid_white_gossypium=b.avoid_white_gossypium,
+                auto_confirm_result=b.auto_confirm_result,
             )
-            ego_sinner_ids: set[int] = set()
-            for act in ego_actions:
-                sid = int(act["sinner_id"])
-                ego_id = int(act["ego_id"])
-                self.logger.info("Combat", f"EGO policy: {act.get('reason', f'sinner {sid} ego {ego_id}')}.")
-                self.client.battle_action("ego", sinner_id=sid, ego_id=ego_id)
-                ego_sinner_ids.add(sid)
-
-            guard = evaluate_clash_guard(battle, self.cfg.mirror.clash_guard)
-            defended = False
-            if guard["action"] == "defend":
-                for sid in guard["sinner_ids"]:
-                    if sid in ego_sinner_ids:
-                        continue
-                    self.logger.warning("Combat", f"Clash Guard: defending threatened sinner {sid}.")
-                    self.client.battle_action("defense", sinner_id=sid)
-                    defended = True
-                if ego_sinner_ids or defended:
-                    self.client.battle_auto("none", start_battle=True)
-                else:
-                    self.client.battle_auto(auto_mode, start_battle=True)
-            elif guard["action"] == "pause":
-                unrescued = [sid for sid in guard["sinner_ids"] if sid not in ego_sinner_ids]
-                if unrescued:
-                    self.logger.warning("Combat", f"Clash Guard pause_on_fatal: {guard['reason']}")
-                    self._emit_status("PAUSED · CLASH GUARD")
-                    if self.pause_check is not None and self.pause_check():
-                        if self._wait_if_paused():
-                            return "stopped"
-                    else:
-                        return "stopped"
-                elif ego_sinner_ids:
-                    self.client.battle_auto("none", start_battle=True)
-                else:
-                    self.client.battle_auto(auto_mode, start_battle=True)
-            elif ego_sinner_ids:
-                self.client.battle_auto("none", start_battle=True)
-            else:
-                self.client.battle_auto(auto_mode, start_battle=True)
-            return None
-
-        if b_phase == "ABNORMALITY_CHOICE":
-            event_id = _extract_int(battle, "eventId", "event_id", default=0)
-            options = battle.get("options") or battle.get("choices") or []
-            opt_idx = choose_event_option(
-                event_id,
-                options,
-                _extract_sin_scores(battle),
-                self.db,
-                self.cfg.mirror.avoid_white_gossypium,
+        else:
+            policy = CombatPolicy(
+                strategy="smart",
+                combat_auto_mode=team.combat_auto_mode or self.cfg.mirror.combat_auto_mode,
+                clash_guard=self.cfg.mirror.clash_guard,
+                ego_policy=self.cfg.mirror.ego_policy,
+                round1_defense_for_solo=team.round1_defense_for_solo,
+                handle_abnormality_events=True,
+                avoid_white_gossypium=self.cfg.mirror.avoid_white_gossypium,
+                auto_confirm_result=True,
             )
-            self.logger.info("Event", f"In-battle event #{event_id}: choosing option {opt_idx}.")
-            self.client.click_button(path=f"ChoiceEventController/Option_{opt_idx}", text=f"Option_{opt_idx}")
-            self.client.click_button(path="ChoiceEventController/_btnProceed", text="Proceed")
-            return None
 
-        if b_phase == "END_STAGE":
-            result = _extract_str(battle, "result", "outcome", default="victory").lower()
-            confirm_path = self._resolve_ui_button_path(
-                ("BattleResultPanel/[Button]Confirm", "[Button]Confirm", "btn_confirm"),
-                "BattleResultPopup/_btnConfirm",
-                text_hint="Confirm",
-            )
-            if result == "defeat":
-                self.logger.warning("Combat", "Battle ended in defeat.")
-                self.client.click_button(path=confirm_path, text="Confirm")
-                return "defeat"
-            self.client.click_button(path=confirm_path, text="Confirm")
-            return None
-
+        outcome = execute_battle_tick(
+            self.client,
+            self.db,
+            self.logger,
+            policy,
+            is_boss=is_boss,
+            on_status=self._emit_status,
+            pause_check=self.pause_check,
+            wait_if_paused=self._wait_if_paused,
+            resolve_button_path=self._resolve_ui_button_path,
+        )
+        if outcome in ("stopped", "defeat"):
+            return outcome
         return None
 
     def _run_single_dungeon(self, team: TeamProfile, run_idx: int) -> str:
@@ -2973,6 +3147,8 @@ class MirrorDungeonRunner:
         self._start_buffs_selected_for_run = False
         self._formation_start_clicks = 0
         self._last_formation_start_ts = 0.0
+        self._formation_clear_counts.clear()
+        self._formation_stall_state.clear()
         active_transition_episode: str | None = None
         last_proc_stall_key: Any = None
         proc_stall_count = 0
@@ -3118,7 +3294,7 @@ class MirrorDungeonRunner:
                     if self._has_end_of_run_ui(ui_payload):
                         if self._is_reward_popup_ui(ui_payload):
                             return self._handle_reward_popup(mirror, ui_payload=ui_payload)
-                        if self._handle_ui_overlays(ui_payload=ui_payload):
+                        if self._handle_ui_overlays(ui_payload=ui_payload, mirror=mirror, team=team):
                             if self._fatal_error_detected:
                                 return "stopped"
                             if self.poll_interval_sec > 0.0:
@@ -3182,7 +3358,7 @@ class MirrorDungeonRunner:
 
             # 3b. Handle transient UI overlays (NetworkErrorPopup, FatalErrorPopup, EgoGiftInfoPopup, ReEntry, StageInfo, DungeonFormation, Victory/Claim chain)
             # and fresh-start entry panels on MainUIScene (EntryPopup, AnimationSkip, Formation, StartBuff, RestBuffPurchaseModalUI, StartGift).
-            if self._handle_ui_overlays(ui_payload=ui_payload):
+            if self._handle_ui_overlays(ui_payload=ui_payload, mirror=mirror, team=team):
                 if self._fatal_error_detected:
                     return "stopped"
                 if self.poll_interval_sec > 0.0:

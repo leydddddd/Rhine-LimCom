@@ -131,14 +131,14 @@ def test_validate_log_batch_with_fail_exits_one(
 
     assert code == 1
     assert captured.err == ""
-    assert "Total: 4 | PASS: 1 | WARN: 1 | FAIL: 2 | ERROR: 0" in captured.out
+    assert "Total: 6 | PASS: 1 | WARN: 1 | FAIL: 4 | ERROR: 0" in captured.out
     assert "[PASS]" in captured.out
     assert "[WARN]" in captured.out
     assert "[FAIL]" in captured.out
     assert "hp_mp_reconciliation" in captured.out
     _assert_all_seven_invariants_present(captured.out)
-    assert "#1 hp_mp_reconciliation: PASS=2 WARN=0 FAIL=2" in captured.out
-    assert "#7 envelope_coherence: PASS=3 WARN=1 FAIL=0" in captured.out
+    assert "#1 hp_mp_reconciliation: PASS=2 WARN=0 FAIL=4" in captured.out
+    assert "#7 envelope_coherence: PASS=5 WARN=1 FAIL=0" in captured.out
 
 
 def test_validate_log_batch_glob_pattern(capsys: pytest.CaptureFixture[str]) -> None:

@@ -1,4 +1,4 @@
-"""Command-line interface for LimbudAssist."""
+"""Command-line interface for RhineLimCom."""
 
 from __future__ import annotations
 
@@ -73,13 +73,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--mode",
-        choices=("daily", "mirror", "claim", "achievements"),
+        choices=("daily", "mirror", "battle", "claim", "achievements"),
         help="Run the specified automation runner headlessly.",
     )
     parser.add_argument(
         "--ui",
         action="store_true",
-        help="Launch the PySide6 LimbudAssist desktop UI.",
+        help="Launch the PySide6 RhineLimCom desktop UI.",
     )
     parser.add_argument(
         "--validate-log",
@@ -215,6 +215,10 @@ def _run_mode(mode: str, cfg: AppConfig, *, force_dry_run: bool) -> int:
             from limbud_assist.mirror.runner import MirrorDungeonRunner
 
             return int(MirrorDungeonRunner(cfg, client, db, logger).run())
+        if mode == "battle":
+            from limbud_assist.battle.runner import BattleRunner
+
+            return int(BattleRunner(cfg, client, db, logger).run())
         if mode == "achievements":
             from limbud_assist.mirror.achievements import MirrorAchievementClaimer
 
@@ -435,7 +439,7 @@ def _run_record_battle(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint for LimbudAssist."""
+    """CLI entrypoint for RhineLimCom."""
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 

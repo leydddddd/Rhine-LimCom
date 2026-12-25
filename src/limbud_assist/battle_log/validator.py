@@ -36,11 +36,14 @@ class ValidationConfig:
     expected_ego_stock_len: int = 7
     max_ego_stock_value: int = 999
     max_ego_stock_delta_per_turn: int = 30
+    warn_mp_delta_per_round: int = 20
     max_mp_delta_per_round: int = 45
     allow_unlogged_hp_heal: bool = False
     allow_unlogged_hp_mitigation: bool = False
     allow_unmatched_start_units: bool = False
     allow_dead_unit_removal: bool = False
+    allow_underlogged_lethal: bool = False
+    allow_compressed_turn_removal: bool = False
     pair_body_part_damage: bool = False
     unlogged_hp_drift_warn_limit: int = 0
     min_seconds_per_round: float = 2.0
@@ -55,6 +58,8 @@ def live_validation_config() -> ValidationConfig:
         allow_unlogged_hp_mitigation=True,
         allow_unmatched_start_units=True,
         allow_dead_unit_removal=True,
+        allow_underlogged_lethal=True,
+        allow_compressed_turn_removal=True,
         pair_body_part_damage=True,
         unlogged_hp_drift_warn_limit=5,
     )
@@ -512,11 +517,18 @@ def _check_uid_roster_stability(
                     log_set, t_first, t_idx, b.uid, turn_body_to_parts
                 )
                 if cum_dmg < start_hp:
-                    status = "FAIL"
-                    details.append(
-                        f"Turn {t_idx} uid={b.uid}: at hp=0 without lethal cumulative damage "
-                        f"({cum_dmg} < {start_hp})"
-                    )
+                    if cfg.allow_underlogged_lethal:
+                        status = _merge_status(status, "WARN")
+                        details.append(
+                            f"Turn {t_idx} uid={b.uid}: at hp=0 without lethal cumulative damage "
+                            f"({cum_dmg} < {start_hp}) (runtime under-logged lethal)"
+                        )
+                    else:
+                        status = "FAIL"
+                        details.append(
+                            f"Turn {t_idx} uid={b.uid}: at hp=0 without lethal cumulative damage "
+                            f"({cum_dmg} < {start_hp})"
+                        )
 
         if t_idx > 0:
             prev_turn = log_set.logs[t_idx - 1]
@@ -534,7 +546,9 @@ def _check_uid_roster_stability(
                         pb.uid, prev_dmg, turn_body_to_parts[t_idx - 1]
                     )
                     is_defeated = (pb.hp <= 0) or (pb.hp - td <= 0)
-                    if cfg.allow_dead_unit_removal and is_defeated:
+                    if (
+                        cfg.allow_dead_unit_removal or cfg.allow_compressed_turn_removal
+                    ) and is_defeated:
                         missing_dead.append(pb.uid)
                     else:
                         missing_alive.append(pb.uid)

@@ -1,4 +1,4 @@
-"""Limbus Company Yellow/Red/Black Crisp Tactical Glass theme constants, QSS, and helpers."""
+"""Limbus Company Yellow/Red/Black Crisp Tactical Glass theme tokens, QSS, and helpers."""
 
 from __future__ import annotations
 
@@ -12,7 +12,26 @@ NAV_WIDTH = 148
 LOG_WIDTH = 252
 HEADER_HEIGHT = 30
 GLASS_ALPHA = 224
+
+# Typography Tokens
+FONT_DISPLAY = '"Segoe UI Semibold", "Segoe UI", "Noto Sans", sans-serif'
+FONT_BODY = '"Segoe UI", "Noto Sans", sans-serif'
 FONT_MONO = '"Cascadia Mono", "Consolas", monospace'
+TYPE_EYEBROW = "8.5px"
+TYPE_CAPTION = "9px"
+TYPE_BODY = "10px"
+TYPE_HEADING = "11px"
+TYPE_TITLE = "12px"
+
+# Spacing & Radius Tokens
+SPACE_XS = 4
+SPACE_SM = 6
+SPACE_MD = 10
+SPACE_LG = 14
+CARD_RADIUS = 5
+
+# Motion Token (honors reduced motion by default — no bouncy animations or timers)
+REDUCED_MOTION = True
 
 # Limbus Company Palette Tokens (Yellow / Red / Black)
 OBSIDIAN = "#0E0E11"
@@ -29,6 +48,16 @@ TEXT_PRIMARY = "#F2EFE9"
 TEXT_SECONDARY = "#B5AFA4"
 TEXT_MUTED = "#7C766D"
 
+# Semantic Surface & Status Tokens
+SURFACE_BASE = OBSIDIAN
+SURFACE_ELEVATED = CHARCOAL_CARD
+SURFACE_WELL = INPUT_WELL
+ACCENT_GOLD = GOLD
+ACCENT_WARN = "#E59838"
+ACCENT_OK = "#69B578"
+ACCENT_ERROR = CRIMSON
+DIVIDER_SUBTLE = "rgba(242, 183, 5, 38)"
+
 
 def build_app_qss(
     check_svg: str,
@@ -43,7 +72,11 @@ def build_app_qss(
     chevron_up_rule = f'image: url("{chevron_up_svg}");' if chevron_up_svg else ""
 
     return f"""
-QWidget, QLabel, QCheckBox, QRadioButton, QPushButton,
+QWidget, QLabel, QCheckBox, QRadioButton, QPushButton {{
+    font-family: {FONT_BODY};
+    font-size: {TYPE_BODY};
+    outline: none;
+}}
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QListWidget {{
     font-family: {FONT_MONO};
     font-size: 9.5px;
@@ -52,8 +85,8 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QListWidget {{
 QWidget#RootWidget {{
     background: transparent;
     color: {TEXT_PRIMARY};
-    font-family: {FONT_MONO};
-    font-size: 9.5px;
+    font-family: {FONT_BODY};
+    font-size: {TYPE_BODY};
 }}
 QFrame#GlassContainer {{
     background-color: rgba(14, 14, 17, {glass_alpha});
@@ -69,8 +102,8 @@ QFrame#HeaderBar {{
 }}
 QLabel#HeaderTitle {{
     color: {GOLD};
-    font-family: {FONT_MONO};
-    font-size: 11px;
+    font-family: {FONT_DISPLAY};
+    font-size: {TYPE_TITLE};
     font-weight: 700;
     letter-spacing: 0.4px;
 }}
@@ -81,7 +114,7 @@ QLabel#HeaderStatusBadge {{
     padding: 2px 6px;
     color: {TEXT_SECONDARY};
     font-family: {FONT_MONO};
-    font-size: 8.5px;
+    font-size: {TYPE_EYEBROW};
     font-weight: 600;
 }}
 QLabel#HeaderStatusBadge[status="ok"] {{
@@ -89,9 +122,9 @@ QLabel#HeaderStatusBadge[status="ok"] {{
     color: {GOLD};
 }}
 QLabel#HeaderStatusBadge[status="warn"] {{
-    background-color: rgba(242, 183, 5, 36);
-    border-color: {GOLD_HOVER};
-    color: {GOLD_HOVER};
+    background-color: rgba(229, 152, 56, 36);
+    border-color: {ACCENT_WARN};
+    color: {ACCENT_WARN};
 }}
 QLabel#HeaderStatusBadge[status="error"] {{
     background-color: rgba(200, 29, 37, 46);
@@ -112,6 +145,10 @@ QPushButton#WindowCtrlBtn:hover {{
     background-color: rgba(242, 183, 5, 36);
     border: 1px solid rgba(242, 183, 5, 130);
     color: {GOLD};
+}}
+QPushButton#WindowCtrlBtn:focus {{
+    border: 1px solid rgba(242, 183, 5, 130);
+    outline: none;
 }}
 QPushButton#WindowCtrlBtn[closeBtn="true"]:hover {{
     background-color: {CRIMSON};
@@ -136,9 +173,9 @@ QPushButton#NavButton {{
     padding: 5px 9px;
     text-align: left;
     color: {TEXT_SECONDARY};
-    font-family: {FONT_MONO};
-    font-size: 10px;
-    font-weight: 500;
+    font-family: {FONT_BODY};
+    font-size: {TYPE_BODY};
+    font-weight: 600;
 }}
 QPushButton#NavButton:hover {{
     background-color: rgba(242, 183, 5, 22);
@@ -150,6 +187,11 @@ QPushButton#NavButton:checked {{
     color: {GOLD};
     font-weight: 700;
 }}
+QPushButton#NavButton:focus {{
+    border: none;
+    border-left: 3px solid {GOLD};
+    outline: none;
+}}
 QPushButton#NavPlaceholderBtn {{
     background: transparent;
     border: none;
@@ -158,8 +200,8 @@ QPushButton#NavPlaceholderBtn {{
     padding: 4px 9px;
     text-align: left;
     color: {TEXT_MUTED};
-    font-family: {FONT_MONO};
-    font-size: 10px;
+    font-family: {FONT_BODY};
+    font-size: {TYPE_BODY};
     font-weight: 500;
 }}
 QPushButton#NavPlaceholderBtn:hover {{
@@ -172,20 +214,25 @@ QPushButton#NavPlaceholderBtn:checked {{
     color: {TEXT_PRIMARY};
     font-weight: 600;
 }}
+QPushButton#NavPlaceholderBtn:focus {{
+    border: none;
+    border-left: 3px solid rgba(242, 183, 5, 130);
+    outline: none;
+}}
 QFrame#HairlineH {{
-    background-color: rgba(242, 183, 5, 38);
+    background-color: {DIVIDER_SUBTLE};
     border: none;
     max-height: 1px;
     min-height: 1px;
 }}
 QFrame#HairlineV {{
-    background-color: rgba(242, 183, 5, 38);
+    background-color: {DIVIDER_SUBTLE};
     border: none;
     max-width: 1px;
     min-width: 1px;
 }}
 QFrame#SectionDivider {{
-    background-color: rgba(242, 183, 5, 38);
+    background-color: {DIVIDER_SUBTLE};
     border: none;
     max-height: 1px;
     min-height: 1px;
@@ -196,15 +243,28 @@ QScrollArea, QWidget#ScrollContent {{
 }}
 QFrame#SectionCard {{
     background-color: rgba(24, 24, 29, 205);
-    border: 1px solid rgba(242, 183, 5, 38);
-    border-radius: 4px;
+    border: 1px solid {DIVIDER_SUBTLE};
+    border-radius: {CARD_RADIUS}px;
+}}
+QLabel#SectionEyebrow {{
+    color: {TEXT_MUTED};
+    font-family: {FONT_MONO};
+    font-size: {TYPE_EYEBROW};
+    font-weight: 700;
+    letter-spacing: 0.9px;
 }}
 QLabel#SectionTitle {{
     color: {GOLD};
-    font-family: {FONT_MONO};
-    font-size: 9.5px;
+    font-family: {FONT_DISPLAY};
+    font-size: {TYPE_HEADING};
     font-weight: 700;
-    letter-spacing: 0.5px;
+    letter-spacing: 0.4px;
+}}
+QLabel#FeatureRowTitle {{
+    color: {TEXT_PRIMARY};
+    font-family: {FONT_BODY};
+    font-size: {TYPE_BODY};
+    font-weight: 600;
 }}
 QLabel#MonoStat {{
     color: {TEXT_PRIMARY};
@@ -214,8 +274,102 @@ QLabel#MonoStat {{
 }}
 QLabel#MutedHint {{
     color: {TEXT_MUTED};
+    font-family: {FONT_BODY};
+    font-size: {TYPE_CAPTION};
+}}
+QLabel#WarnHint {{
+    color: {ACCENT_WARN};
+    font-family: {FONT_BODY};
+    font-size: {TYPE_CAPTION};
+    font-weight: 600;
+}}
+QFrame#PreviewPanel {{
+    background-color: {SURFACE_WELL};
+    border: 1px solid {DIVIDER_SUBTLE};
+    border-radius: 4px;
+    padding: 6px 8px;
+}}
+QLabel#PreviewSummary {{
+    color: {TEXT_SECONDARY};
     font-family: {FONT_MONO};
-    font-size: 9.5px;
+    font-size: {TYPE_CAPTION};
+}}
+QLabel#FeedbackToast {{
+    background-color: rgba(24, 24, 29, 225);
+    border: 1px solid {DIVIDER_SUBTLE};
+    border-radius: 4px;
+    padding: 4px 8px;
+    color: {TEXT_SECONDARY};
+    font-family: {FONT_MONO};
+    font-size: {TYPE_CAPTION};
+    font-weight: 600;
+}}
+QLabel#FeedbackToast[tone="ok"] {{
+    background-color: rgba(105, 181, 120, 26);
+    border-color: {ACCENT_OK};
+    color: {ACCENT_OK};
+}}
+QLabel#FeedbackToast[tone="warn"] {{
+    background-color: rgba(229, 152, 56, 30);
+    border-color: {ACCENT_WARN};
+    color: {ACCENT_WARN};
+}}
+QLabel#FeedbackToast[tone="error"] {{
+    background-color: rgba(200, 29, 37, 42);
+    border-color: {ACCENT_ERROR};
+    color: {TEXT_PRIMARY};
+}}
+QLabel#FeedbackToast[tone="idle"] {{
+    background-color: rgba(24, 24, 29, 210);
+    border-color: {DIVIDER_SUBTLE};
+    color: {TEXT_SECONDARY};
+}}
+QFrame#BattleLogFlowBar {{
+    background-color: {SURFACE_WELL};
+    border: 1px solid {DIVIDER_SUBTLE};
+    border-radius: 4px;
+}}
+QLabel#BattleLogStageChip {{
+    background-color: rgba(24, 24, 29, 220);
+    border: 1px solid {DIVIDER_SUBTLE};
+    border-radius: 3px;
+    padding: 2px 6px;
+    color: {TEXT_MUTED};
+    font-family: {FONT_MONO};
+    font-size: {TYPE_EYEBROW};
+    font-weight: 700;
+    letter-spacing: 0.3px;
+}}
+QLabel#BattleLogStageChip[tone="ok"] {{
+    background-color: rgba(105, 181, 120, 28);
+    border-color: {ACCENT_OK};
+    color: {ACCENT_OK};
+}}
+QLabel#BattleLogStageChip[tone="warn"] {{
+    background-color: rgba(229, 152, 56, 32);
+    border-color: {ACCENT_WARN};
+    color: {ACCENT_WARN};
+}}
+QLabel#BattleLogStageChip[tone="error"] {{
+    background-color: rgba(200, 29, 37, 46);
+    border-color: {ACCENT_ERROR};
+    color: {TEXT_PRIMARY};
+}}
+QLabel#BattleLogStageChip[tone="idle"] {{
+    background-color: rgba(24, 24, 29, 190);
+    border-color: {DIVIDER_SUBTLE};
+    color: {TEXT_MUTED};
+}}
+QLabel#BattleLogStageArrow {{
+    color: {TEXT_MUTED};
+    font-family: {FONT_MONO};
+    font-size: {TYPE_CAPTION};
+    font-weight: 700;
+}}
+QLabel#BattleLogFlowSummary {{
+    color: {TEXT_SECONDARY};
+    font-family: {FONT_MONO};
+    font-size: {TYPE_CAPTION};
 }}
 QFrame#DangerBanner {{
     background-color: rgba(200, 29, 37, 46);
@@ -229,16 +383,23 @@ QLabel#DangerBanner {{
     border-radius: 4px;
     padding: 4px 8px;
     color: {TEXT_PRIMARY};
-    font-family: {FONT_MONO};
-    font-size: 9px;
+    font-family: {FONT_BODY};
+    font-size: {TYPE_CAPTION};
     font-weight: 600;
 }}
 QCheckBox, QRadioButton {{
     spacing: 5px;
+    border: none;
     color: {TEXT_PRIMARY};
-    font-family: {FONT_MONO};
-    font-size: 9.5px;
+    font-family: {FONT_BODY};
+    font-size: {TYPE_BODY};
     outline: none;
+}}
+QCheckBox:focus, QRadioButton:focus {{
+    color: {GOLD_HOVER};
+}}
+QCheckBox::indicator:focus, QRadioButton::indicator:focus {{
+    border: 1px solid {GOLD};
 }}
 QCheckBox::indicator, QRadioButton::indicator {{
     width: 13px;
@@ -384,19 +545,30 @@ QListWidget::indicator:checked {{
     border: 1px solid {GOLD};
     {check_rule}
 }}
+QListWidget:focus {{
+    border: 1px solid {GOLD};
+}}
+QPushButton:focus {{
+    outline: none;
+}}
 QPushButton#ActionPrimary {{
     background-color: {GOLD};
     border: 1px solid {GOLD};
     border-radius: 4px;
     padding: 5px 10px;
-    font-family: {FONT_MONO};
-    font-size: 9.5px;
+    font-family: {FONT_BODY};
+    font-size: {TYPE_BODY};
     font-weight: 700;
     color: {GOLD_DARK_TEXT};
 }}
 QPushButton#ActionPrimary:hover {{
     background-color: {GOLD_HOVER};
     border-color: {GOLD_HOVER};
+}}
+QPushButton#ActionPrimary:focus {{
+    background-color: {GOLD_HOVER};
+    border: 1px solid {GOLD_HOVER};
+    outline: none;
 }}
 QPushButton#ActionPrimary:disabled {{
     background-color: rgba(242, 183, 5, 56);
@@ -408,9 +580,9 @@ QPushButton#ActionSecondary {{
     border: 1px solid rgba(242, 183, 5, 78);
     border-radius: 4px;
     padding: 4px 9px;
-    font-family: {FONT_MONO};
-    font-size: 9.5px;
-    font-weight: 500;
+    font-family: {FONT_BODY};
+    font-size: {TYPE_BODY};
+    font-weight: 600;
     color: {TEXT_PRIMARY};
 }}
 QPushButton#ActionSecondary:hover {{
@@ -418,18 +590,29 @@ QPushButton#ActionSecondary:hover {{
     border-color: {GOLD};
     color: {GOLD};
 }}
+QPushButton#ActionSecondary:focus {{
+    background-color: rgba(242, 183, 5, 22);
+    border: 1px solid {GOLD};
+    color: {GOLD};
+    outline: none;
+}}
 QPushButton#ActionDanger {{
     background-color: {CRIMSON};
     border: 1px solid {CRIMSON_BORDER};
     border-radius: 4px;
     padding: 4px 9px;
-    font-family: {FONT_MONO};
-    font-size: 9.5px;
+    font-family: {FONT_BODY};
+    font-size: {TYPE_BODY};
     font-weight: 700;
     color: {TEXT_PRIMARY};
 }}
 QPushButton#ActionDanger:hover {{
     background-color: {CRIMSON_HOVER};
+}}
+QPushButton#ActionDanger:focus {{
+    background-color: {CRIMSON_HOVER};
+    border: 1px solid {CRIMSON_HOVER};
+    outline: none;
 }}
 QPushButton#CompactToolBtn {{
     background-color: rgba(24, 24, 29, 220);
@@ -445,16 +628,20 @@ QPushButton#CompactToolBtn:hover {{
     background-color: rgba(242, 183, 5, 36);
     border-color: {GOLD};
 }}
+QPushButton#CompactToolBtn:focus {{
+    border: 1px solid {GOLD};
+    outline: none;
+}}
 QPushButton#SubTabBtn {{
     text-align: center;
-    padding: 4px 10px;
+    padding: 4px 8px;
     border-radius: 4px;
     background-color: rgba(24, 24, 29, 180);
     border: 1px solid rgba(242, 183, 5, 48);
     color: {TEXT_SECONDARY};
-    font-family: {FONT_MONO};
-    font-size: 10px;
-    font-weight: 500;
+    font-family: {FONT_BODY};
+    font-size: {TYPE_BODY};
+    font-weight: 600;
 }}
 QPushButton#SubTabBtn:hover {{
     background-color: rgba(242, 183, 5, 22);
@@ -466,6 +653,10 @@ QPushButton#SubTabBtn:checked {{
     border-bottom: 2px solid {GOLD};
     color: {GOLD};
     font-weight: 700;
+}}
+QPushButton#SubTabBtn:focus {{
+    border: 1px solid {GOLD};
+    outline: none;
 }}
 QScrollBar:vertical {{
     background: transparent;
@@ -537,8 +728,8 @@ QToolTip {{
     border: 1px solid {GOLD};
     border-radius: 4px;
     padding: 4px 7px;
-    font-family: {FONT_MONO};
-    font-size: 9.5px;
+    font-family: {FONT_BODY};
+    font-size: {TYPE_BODY};
 }}
 QPushButton#CollapsibleToggleBtn {{
     background-color: rgba(24, 24, 29, 180);
@@ -547,8 +738,8 @@ QPushButton#CollapsibleToggleBtn {{
     padding: 4px 8px;
     text-align: left;
     color: {TEXT_SECONDARY};
-    font-family: {FONT_MONO};
-    font-size: 9.5px;
+    font-family: {FONT_BODY};
+    font-size: {TYPE_BODY};
     font-weight: 600;
 }}
 QPushButton#CollapsibleToggleBtn:hover {{
@@ -561,14 +752,28 @@ QPushButton#CollapsibleToggleBtn:checked {{
     border-color: rgba(242, 183, 5, 140);
     color: {GOLD};
 }}
+QPushButton#CollapsibleToggleBtn:focus {{
+    border: 1px solid {GOLD};
+    outline: none;
+}}
+QSlider {{
+    border: none;
+    background: transparent;
+}}
+QSlider::groove:horizontal:focus {{
+    border: 1px solid {GOLD};
+}}
+QSlider::handle:horizontal:focus {{
+    border: 1px solid {GOLD_HOVER};
+}}
 QSlider::groove:horizontal {{
-    background-color: {INPUT_WELL};
-    border: 1px solid rgba(242, 183, 5, 64);
+    background-color: {SURFACE_WELL};
+    border: 1px solid rgba(242, 183, 5, 72);
     height: 6px;
     border-radius: 3px;
 }}
 QSlider::sub-page:horizontal {{
-    background-color: rgba(242, 183, 5, 160);
+    background-color: rgba(242, 183, 5, 165);
     border: 1px solid {GOLD};
     height: 6px;
     border-radius: 3px;
@@ -651,6 +856,11 @@ def apply_no_focus(widget: QWidget) -> None:
     widget.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
 
+def apply_focus_policy_accessible(widget: QWidget) -> None:
+    """Enable keyboard TabFocus on interactive controls while keeping pointer clicks clean."""
+    widget.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+
+
 def make_hairline(
     orientation: str | QWidget = "horizontal",
     parent: QWidget | None = None,
@@ -673,6 +883,13 @@ def make_hairline(
     return line
 
 
+def make_eyebrow_label(text: str, parent: QWidget | None = None) -> QLabel:
+    """Create a subtle uppercase category eyebrow label encoding the subsystem layer."""
+    label = QLabel(text.strip().upper(), parent)
+    label.setObjectName("SectionEyebrow")
+    return label
+
+
 def make_section_card(
     title: str,
     parent: QWidget | None = None,
@@ -681,8 +898,33 @@ def make_section_card(
     card = QFrame(parent)
     card.setObjectName("SectionCard")
     body = QVBoxLayout(card)
-    body.setContentsMargins(9, 6, 9, 8)
-    body.setSpacing(5)
+    body.setContentsMargins(SPACE_MD - 1, SPACE_SM, SPACE_MD - 1, SPACE_MD - 2)
+    body.setSpacing(SPACE_SM - 1)
+
+    title_lbl = QLabel(title.upper(), card)
+    title_lbl.setObjectName("SectionTitle")
+    body.addWidget(title_lbl)
+
+    divider = make_hairline("horizontal", card)
+    divider.setObjectName("SectionDivider")
+    body.addWidget(divider)
+    return card, body
+
+
+def make_section_card_with_eyebrow(
+    title: str,
+    eyebrow: str = "",
+    parent: QWidget | None = None,
+) -> tuple[QFrame, QVBoxLayout]:
+    """Create a section card with an optional uppercase eyebrow above the section title."""
+    card = QFrame(parent)
+    card.setObjectName("SectionCard")
+    body = QVBoxLayout(card)
+    body.setContentsMargins(SPACE_MD, SPACE_SM, SPACE_MD, SPACE_MD - 2)
+    body.setSpacing(SPACE_XS)
+
+    if eyebrow.strip():
+        body.addWidget(make_eyebrow_label(eyebrow, card))
 
     title_lbl = QLabel(title.upper(), card)
     title_lbl.setObjectName("SectionTitle")

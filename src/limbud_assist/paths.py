@@ -1,4 +1,4 @@
-"""Path resolution helpers for LimbudAssist."""
+"""Path resolution helpers for RhineLimCom."""
 
 from __future__ import annotations
 

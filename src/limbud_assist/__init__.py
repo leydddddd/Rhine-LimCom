@@ -1,4 +1,4 @@
-"""LimbudAssist — Direct Bridge-first Windows assistant for Limbus Company."""
+"""RhineLimCom — Direct Bridge-first Windows assistant for Limbus Company."""
 
 __version__ = "0.1.0"
 

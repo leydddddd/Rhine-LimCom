@@ -1,11 +1,13 @@
-"""Reusable shared PySide6 widgets for LimbudAssist."""
+"""Reusable shared PySide6 widgets for RhineLimCom."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+import re
 from typing import Any
 
-from PySide6.QtCore import QPoint, Qt, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -13,16 +15,33 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
+    QLayoutItem,
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QSizePolicy,
     QSlider,
+    QStyle,
+    QStyleOptionSlider,
     QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
-from limbud_assist.ui.theme import HEADER_HEIGHT, apply_no_focus
+from limbud_assist.ui.theme import (
+    ACCENT_WARN,
+    HEADER_HEIGHT,
+    REDUCED_MOTION,
+    SPACE_SM,
+    SPACE_XS,
+    apply_no_focus,
+)
+
+
+def escape_qt_mnemonic(text: str) -> str:
+    """Escape literal ampersands for Qt labels/buttons without doubling already-escaped pairs."""
+    return re.sub(r"(?<!&)&(?!&)", "&&", text)
 
 
 class DraggableHeaderBar(QFrame):
@@ -51,7 +70,7 @@ class DraggableHeaderBar(QFrame):
         layout.addWidget(self.status_badge)
         layout.addStretch(1)
 
-        self.min_btn = QPushButton("_", self)
+        self.min_btn = QPushButton("\u2212", self)
         self.min_btn.setObjectName("WindowCtrlBtn")
         self.min_btn.setFixedSize(24, 22)
         apply_no_focus(self.min_btn)
@@ -124,6 +143,100 @@ class NoWheelSlider(QSlider):
 
     def wheelEvent(self, event) -> None:  # noqa: N802 - Qt override
         event.ignore()
+
+
+class MarkedNoWheelSlider(NoWheelSlider):
+    """NoWheelSlider that paints subtle amber tick markers at configured warn positions."""
+
+    def __init__(
+        self,
+        orientation: Qt.Orientation | QWidget | None = Qt.Orientation.Horizontal,
+        parent: QWidget | None = None,
+        *,
+        warn_markers: Sequence[int] = (),
+    ) -> None:
+        if isinstance(orientation, QWidget):
+            parent = orientation
+            orientation = Qt.Orientation.Horizontal
+        elif orientation is None:
+            orientation = Qt.Orientation.Horizontal
+        super().__init__(orientation, parent)
+        self._warn_markers: list[int] = [int(v) for v in warn_markers]
+
+    def warn_markers(self) -> list[int]:
+        """Return configured integer warn-marker positions."""
+        return list(self._warn_markers)
+
+    def set_warn_markers(self, values: Sequence[int]) -> None:
+        """Update warn-marker positions and repaint the slider groove."""
+        self._warn_markers = [int(v) for v in values]
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().paintEvent(event)
+        min_val = self.minimum()
+        max_val = self.maximum()
+        if not self._warn_markers or max_val <= min_val:
+            return
+
+        opt = QStyleOptionSlider()
+        self.initStyleOption(opt)
+        style = self.style()
+        groove_rect = style.subControlRect(
+            QStyle.ComplexControl.CC_Slider,
+            opt,
+            QStyle.SubControl.SC_SliderGroove,
+            self,
+        )
+        handle_rect = style.subControlRect(
+            QStyle.ComplexControl.CC_Slider,
+            opt,
+            QStyle.SubControl.SC_SliderHandle,
+            self,
+        )
+        if not groove_rect.isValid():
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        pen = QPen(QColor(ACCENT_WARN))
+        pen.setWidth(2)
+        painter.setPen(pen)
+
+        is_horizontal = self.orientation() == Qt.Orientation.Horizontal
+        if is_horizontal:
+            span = max(1, groove_rect.width() - handle_rect.width())
+            y_top = max(1, groove_rect.top() - 2)
+            y_bottom = min(self.height() - 2, groove_rect.bottom() + 2)
+            for raw in self._warn_markers:
+                if not (min_val <= raw <= max_val):
+                    continue
+                pos = QStyle.sliderPositionFromValue(
+                    min_val,
+                    max_val,
+                    raw,
+                    span,
+                    opt.upsideDown,
+                )
+                x = groove_rect.x() + handle_rect.width() // 2 + pos
+                painter.drawLine(x, y_top, x, y_bottom)
+        else:
+            span = max(1, groove_rect.height() - handle_rect.height())
+            x_left = max(1, groove_rect.left() - 2)
+            x_right = min(self.width() - 2, groove_rect.right() + 2)
+            for raw in self._warn_markers:
+                if not (min_val <= raw <= max_val):
+                    continue
+                pos = QStyle.sliderPositionFromValue(
+                    min_val,
+                    max_val,
+                    raw,
+                    span,
+                    opt.upsideDown,
+                )
+                y = groove_rect.y() + handle_rect.height() // 2 + pos
+                painter.drawLine(x_left, y, x_right, y)
+        painter.end()
 
 
 class PriorityListEditor(QWidget):
@@ -295,6 +408,84 @@ class PriorityListEditor(QWidget):
         self.changed.emit()
 
 
+class _FlowLayout(QLayout):
+    """Left-to-right wrapping layout so pill tabs never crush narrower than their text."""
+
+    def __init__(self, parent: QWidget | None = None, *, spacing: int = 5) -> None:
+        super().__init__(parent)
+        self._items: list[QLayoutItem] = []
+        self._spacing = spacing
+
+    def addItem(self, item: QLayoutItem) -> None:  # noqa: N802 - Qt override
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int) -> QLayoutItem | None:  # noqa: N802 - Qt override
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int) -> QLayoutItem | None:  # noqa: N802 - Qt override
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def spacing(self) -> int:
+        return self._spacing
+
+    def setSpacing(self, spacing: int) -> None:  # noqa: N802 - Qt override
+        self._spacing = max(0, int(spacing))
+        self.invalidate()
+
+    def expandingDirections(self) -> Qt.Orientation:  # noqa: N802 - Qt override
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 - Qt override
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802 - Qt override
+        return self._do_layout(QRect(0, 0, max(1, width), 0), apply_geometry=False)
+
+    def setGeometry(self, rect: QRect) -> None:  # noqa: N802 - Qt override
+        super().setGeometry(rect)
+        self._do_layout(rect, apply_geometry=True)
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt override
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:  # noqa: N802 - Qt override
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.sizeHint())
+        left, top, right, bottom = self.getContentsMargins()
+        return size + QSize(left + right, top + bottom)
+
+    def _do_layout(self, rect: QRect, *, apply_geometry: bool) -> int:
+        left, top, right, bottom = self.getContentsMargins()
+        eff = rect.adjusted(left, top, -right, -bottom)
+        x = eff.x()
+        y = eff.y()
+        line_height = 0
+        space = self._spacing
+
+        for item in self._items:
+            hint = item.sizeHint()
+            next_x = x + hint.width() + space
+            if next_x - space > eff.right() + 1 and line_height > 0:
+                x = eff.x()
+                y = y + line_height + space
+                next_x = x + hint.width() + space
+                line_height = 0
+            if apply_geometry:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+            x = next_x
+            line_height = max(line_height, hint.height())
+
+        return (y + line_height - rect.y() + bottom) if self._items else (top + bottom)
+
+
 class SubTabBar(QWidget):
     """Gold-underlined pill toggle strip emitting `tab_changed(int)` on selection."""
 
@@ -306,20 +497,20 @@ class SubTabBar(QWidget):
         self._group.setExclusive(True)
         self.buttons: list[QPushButton] = []
 
-        layout = QHBoxLayout(self)
+        layout = _FlowLayout(self, spacing=5)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
+        layout.setSpacing(5)
 
         for idx, title in enumerate(tabs):
-            btn = QPushButton(title, self)
+            btn = QPushButton(escape_qt_mnemonic(title), self)
             btn.setObjectName("SubTabBtn")
             btn.setCheckable(True)
+            btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
             apply_no_focus(btn)
             self._group.addButton(btn, idx)
             self.buttons.append(btn)
             layout.addWidget(btn)
 
-        layout.addStretch(1)
         self._group.idClicked.connect(self.tab_changed.emit)
 
         if self.buttons:
@@ -368,6 +559,17 @@ class HelpBadge(QLabel):
             )
         super().enterEvent(event)
 
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt override
+        if self._help_text and event.button() == Qt.MouseButton.LeftButton:
+            QToolTip.showText(
+                self.mapToGlobal(QPoint(self.width() + 4, 0)),
+                self._help_text,
+                self,
+            )
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
     def leaveEvent(self, event) -> None:  # noqa: N802 - Qt override
         QToolTip.hideText()
         super().leaveEvent(event)
@@ -376,6 +578,27 @@ class HelpBadge(QLabel):
 def make_help_badge(help_text: str, parent: QWidget | None = None) -> HelpBadge:
     """Create a 16x16 '?' HelpBadge with the given tooltip text."""
     return HelpBadge(help_text, parent)
+
+
+def make_feature_label_row(
+    friendly_name: str,
+    help_text: str,
+    parent: QWidget | None = None,
+) -> QWidget:
+    """Create a tight horizontal row pairing a plain-language label with a 16x16 HelpBadge."""
+    container = QWidget(parent)
+    layout = QHBoxLayout(container)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(SPACE_XS)
+
+    title_lbl = QLabel(friendly_name, container)
+    title_lbl.setObjectName("FeatureRowTitle")
+    badge = make_help_badge(help_text, container)
+
+    layout.addWidget(title_lbl)
+    layout.addWidget(badge)
+    layout.addStretch(1)
+    return container
 
 
 def wrap_with_help(
@@ -453,6 +676,128 @@ class CollapsibleSection(QWidget):
 
     def _apply_state(self, expanded: bool) -> None:
         chevron = "▾" if expanded else "▸"
-        self.toggle_btn.setText(f"{chevron} {self._title}")
+        self.toggle_btn.setText(f"{chevron} {escape_qt_mnemonic(self._title)}")
         self.content_widget.setVisible(expanded)
+
+
+class BattleLogFlowWidget(QFrame):
+    """Restrained 4-stage battle-log pipeline strip encoding Capture -> Transform -> Invariants -> Upload."""
+
+    STAGES: tuple[str, ...] = ("Capture", "Transform", "Invariants", "Upload")
+    _STAGE_TOOLTIPS: dict[str, str] = {
+        "Capture": "Captures raw combat events from the game bridge.",
+        "Transform": "Applies configured privacy/sanitization transforms to payloads.",
+        "Invariants": "Verifies canonical payload invariants before dispatch.",
+        "Upload": "Ships verified battle-log batches to the configured endpoint.",
+    }
+    _DEFAULT_SUMMARIES: dict[str, str] = {
+        "idle": "Pipeline idle — awaiting capture or dry-run.",
+        "ok": "Pipeline healthy.",
+        "warn": "Pipeline active with warnings.",
+        "error": "Pipeline blocked or failed.",
+    }
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("BattleLogFlowBar")
+        self._reduced_motion = REDUCED_MOTION
+        self._status = "idle"
+        self._stage_tones: dict[str, str] = {stage: "idle" for stage in self.STAGES}
+        self._stage_chips: dict[str, QLabel] = {}
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(SPACE_SM + 2, SPACE_SM, SPACE_SM + 2, SPACE_SM)
+        root.setSpacing(SPACE_XS)
+
+        strip = QHBoxLayout()
+        strip.setContentsMargins(0, 0, 0, 0)
+        strip.setSpacing(SPACE_XS)
+
+        for idx, stage in enumerate(self.STAGES):
+            if idx > 0:
+                arrow = QLabel("→", self)
+                arrow.setObjectName("BattleLogStageArrow")
+                strip.addWidget(arrow)
+            chip = QLabel(stage, self)
+            chip.setObjectName("BattleLogStageChip")
+            chip.setProperty("tone", "idle")
+            chip.setToolTip(self._STAGE_TOOLTIPS[stage])
+            self._stage_chips[stage] = chip
+            strip.addWidget(chip)
+
+        strip.addStretch(1)
+        root.addLayout(strip)
+
+        self.summary_label = QLabel(self._DEFAULT_SUMMARIES["idle"], self)
+        self.summary_label.setObjectName("BattleLogFlowSummary")
+        self.summary_label.setWordWrap(False)
+        root.addWidget(self.summary_label)
+
+        self.set_state("idle")
+
+    @staticmethod
+    def _normalize_status(status: str) -> str:
+        norm = (status or "idle").strip().lower()
+        if norm in {"ok", "ready", "active", "synced", "healthy", "running"}:
+            return "ok"
+        if norm in {"warn", "warning", "degraded", "partial", "caution"}:
+            return "warn"
+        if norm in {"error", "failed", "fail", "blocked", "tripped"}:
+            return "error"
+        return "idle"
+
+    def set_state(
+        self,
+        status: str,
+        summary: str = "",
+        *,
+        sanitize_active: bool = False,
+        fail_closed: bool = False,
+    ) -> None:
+        """Update stage tones and single-line readout without animations."""
+        norm = self._normalize_status(status)
+        self._status = norm
+
+        if norm == "idle":
+            tones = {stage: "idle" for stage in self.STAGES}
+        elif norm == "ok":
+            tones = {
+                "Capture": "ok",
+                "Transform": "ok" if sanitize_active else "idle",
+                "Invariants": "ok" if fail_closed else "idle",
+                "Upload": "ok",
+            }
+        elif norm == "warn":
+            tones = {
+                "Capture": "ok",
+                "Transform": "ok" if sanitize_active else "warn",
+                "Invariants": "ok" if fail_closed else "warn",
+                "Upload": "warn",
+            }
+        else:  # error
+            tones = {
+                "Capture": "ok",
+                "Transform": "ok" if sanitize_active else "idle",
+                "Invariants": "error" if fail_closed else "warn",
+                "Upload": "error",
+            }
+
+        self._stage_tones = tones
+        for stage, chip in self._stage_chips.items():
+            tone = tones[stage]
+            if chip.property("tone") != tone:
+                chip.setProperty("tone", tone)
+                chip.style().unpolish(chip)
+                chip.style().polish(chip)
+
+        readout = summary.strip() if summary else self._DEFAULT_SUMMARIES[norm]
+        self.summary_label.setText(readout)
+
+    def stages(self) -> dict[str, str]:
+        """Return ordered mapping of stage name -> tone ('ok' | 'warn' | 'error' | 'idle')."""
+        return dict(self._stage_tones)
+
+    def summary_text(self) -> str:
+        """Return the single-line pipeline status readout text."""
+        return self.summary_label.text()
 
