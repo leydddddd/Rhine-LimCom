@@ -906,3 +906,7 @@ def launch_ui(config_path: Path | None = None) -> int:
 def main() -> int:
     """Console script entrypoint for `limbud-assist-ui`."""
     return launch_ui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
